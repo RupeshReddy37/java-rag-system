@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <springProperty scope="context" name="INCLUDE_STACKTRACE" source="enterprise.rag.observability.logging.include-stacktrace" defaultValue="true"/>
+
+    <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <layout class="com.rupesh.rag.platform.logging.StructuredJsonLayout">
+            <includeStacktrace>${INCLUDE_STACKTRACE}</includeStacktrace>
+        </layout>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="JSON_CONSOLE"/>
+    </root>
+</configuration>
