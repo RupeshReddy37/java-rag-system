@@ -1,0 +1,5 @@
+ALTER TABLE retrieval_logs
+    ADD COLUMN IF NOT EXISTS success BOOLEAN NOT NULL DEFAULT TRUE;
+
+ALTER TABLE retrieval_logs
+    ADD COLUMN IF NOT EXISTS failure_reason TEXT;
