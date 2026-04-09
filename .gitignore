@@ -1,5 +1,14 @@
 HELP.md
 target/
+.env
+.env.*
+!.env.example
+uploads/
+secrets/
+*.log
+logs/
+*.pid
+.cache/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
