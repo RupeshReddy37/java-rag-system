@@ -1,89 +1,108 @@
-version: '3.9'
+name: enterprise-rag
+
+x-app-environment: &app-environment
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragdb
+  SPRING_DATASOURCE_USERNAME: rag_app
+  SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+  QDRANT_HOST: qdrant
+  QDRANT_PORT: "6333"
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-rag_chunks_v1}
+  RAG_STORAGE_PROVIDER: s3
+  RAG_STORAGE_S3_BUCKET: ${RAG_STORAGE_S3_BUCKET:?RAG_STORAGE_S3_BUCKET is required}
+  RAG_STORAGE_S3_REGION: ${RAG_STORAGE_S3_REGION:-us-east-1}
+  RAG_STORAGE_S3_ENDPOINT: ${RAG_STORAGE_S3_ENDPOINT:-}
+  RAG_STORAGE_ARTIFACT_PATH: /tmp/rag/artifacts
+  RAG_STORAGE_S3_RESOLVE_CACHE_PATH: /tmp/rag/cache
+  JWT_ISSUER_URI: ${JWT_ISSUER_URI:?JWT_ISSUER_URI is required}
+  JWT_AUDIENCE: ${JWT_AUDIENCE:?JWT_AUDIENCE is required}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:?OPENAI_API_KEY is required}
+  COHERE_API_KEY: ${COHERE_API_KEY:?COHERE_API_KEY is required}
+  RAG_ANTIVIRUS_ENABLED: "true"
+  RAG_ANTIVIRUS_COMMAND: clamscan
+
+x-app-security: &app-security
+  read_only: true
+  tmpfs:
+    - /tmp/rag:rw,noexec,nosuid,size=1g
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 256
+  restart: unless-stopped
+  networks:
+    - backend
 
 services:
-
-  ollama:
-    image: ollama/ollama:latest
-
-    ports:
-      - "11433:11434"
-    volumes:
-      - ollama_data:/ollama/data
-
-    restart: unless-stopped
-    # healthcheck:
-    #   test: ["CMD-SHELL", "wget -q --spider http://localhost:11434/health || exit 1"]
-    #   interval: 10s
-    #   timeout: 5s
-    #   retries: 5
   postgres:
-    image: postgres:16
-
+    image: postgres:16-alpine
     environment:
       POSTGRES_DB: ragdb
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-
-    ports:
-      - "5432:5432"
-
+      POSTGRES_USER: rag_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-
-    restart: unless-stopped
-
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ragdb"]
+      test: ["CMD-SHELL", "pg_isready -U rag_app -d ragdb"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - backend
 
   qdrant:
-    image: qdrant/qdrant:latest
-
-    ports:
-      - "6333:6333"
-      - "6334:6334"
-
+    image: qdrant/qdrant:v1.14.1
     volumes:
       - qdrant_data:/qdrant/storage
-
     restart: unless-stopped
+    networks:
+      - backend
 
-    # healthcheck:
-    #   test: ["CMD-SHELL", "wget -q --spider http://localhost:6333/health || exit 1"]
-    #   interval: 10s
-    #   timeout: 5s
-    #   retries: 5
+  clamav:
+    image: clamav/clamav:1.4
+    volumes:
+      - clamav_definitions:/var/lib/clamav
+    restart: unless-stopped
+    networks:
+      - backend
 
-
-  app:
+  api:
+    <<: *app-security
     build: .
-
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragdb
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: postgres
-      QDRANT_HOST: qdrant
-      QDRANT_PORT: 6333
-      OLLAMA_BASE_URL: http://ollama:11434
+      <<: *app-environment
+      SPRING_PROFILES_ACTIVE: prod,api
     ports:
       - "8080:8080"
-
-    volumes:
-      - ./uploads:/app/uploads
-
     depends_on:
       postgres:
         condition: service_healthy
       qdrant:
         condition: service_started
-      ollama:
-        condition: service_started
 
-    restart: unless-stopped
+  worker:
+    <<: *app-security
+    build: .
+    environment:
+      <<: *app-environment
+      SPRING_PROFILES_ACTIVE: prod,worker
+    volumes:
+      - clamav_definitions:/var/lib/clamav:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      clamav:
+        condition: service_started
+    deploy:
+      replicas: 2
+
+networks:
+  backend:
 
 volumes:
-   postgres_data:
-   qdrant_data:
-   ollama_data:
+  postgres_data:
+  qdrant_data:
+  clamav_definitions:
