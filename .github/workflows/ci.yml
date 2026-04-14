@@ -1,0 +1,242 @@
+name: backend-ci
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+    inputs:
+      evaluation_api_url:
+        description: Staging query endpoint to evaluate
+        required: true
+        type: string
+      evaluation_dataset_resource:
+        description: Classpath resource or repository-relative evaluation dataset
+        required: true
+        default: rag-evaluation/query-test/test.json
+        type: string
+      load_test_api_url:
+        description: Staging SSE query endpoint backed by the 100k-chunk certification corpus
+        required: true
+        default: https://rag.example.test/api/v1/queries:stream
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ragdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ragdb"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      qdrant:
+        image: qdrant/qdrant:v1.14.1
+        ports:
+          - 6333:6333
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Unit and integration tests
+        run: ./mvnw --batch-mode clean verify
+      - name: Enforce mandatory container integration suites
+        run: >-
+          python3 -c "import pathlib,xml.etree.ElementTree as ET;
+          required={'com.rupesh.rag.EnterpriseRagPipelineIntegrationTest','com.rupesh.rag.JavaRagSystemApplicationTests','com.rupesh.rag.DatabaseMigrationIntegrationTest'};
+          suites=[ET.parse(path).getroot() for path in pathlib.Path('target/surefire-reports').glob('TEST-*.xml')];
+          found={suite.attrib.get('name') for suite in suites};
+          bad=[suite.attrib.get('name') for suite in suites if suite.attrib.get('name') in required and int(suite.attrib.get('skipped','0')) > 0];
+          missing=required-found;
+          assert not missing and not bad, f'mandatory integration suites missing={sorted(missing)} skipped={sorted(bad)}'"
+      - name: Provider contract tests
+        run: >-
+          ./mvnw --batch-mode
+          -Dtest=SpringAiEmbeddingProviderTest,SpringAiChatProviderTest,QdrantVectorIndexTest
+          test
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports
+            target/site/jacoco
+            target/spotbugsXml.xml
+            target/bom.json
+            target/bom.xml
+            target/generated-resources/licenses
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Dependency vulnerability gate
+        run: ./mvnw --batch-mode org.owasp:dependency-check-maven:12.1.3:check -DfailBuildOnCVSS=7
+      - name: Repository secret history gate
+        uses: gitleaks/gitleaks-action@v2
+      - name: Filesystem and secret scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: vuln,secret,misconfig,license
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build hardened image
+        run: docker build --tag enterprise-rag:${{ github.sha }} .
+      - name: Validate production compose contract
+        env:
+          POSTGRES_PASSWORD: ci-only
+          RAG_STORAGE_S3_BUCKET: ci-only
+          RAG_STORAGE_S3_KMS_KEY_ID: arn:aws:kms:us-east-1:111122223333:key/ci-only
+          JWT_ISSUER_URI: https://identity.example.test
+          JWT_AUDIENCE: rag-api
+          OPENAI_API_KEY: ci-only
+          COHERE_API_KEY: ci-only
+          RAG_IMAGE: ghcr.io/example/enterprise-rag@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          RAG_PUBLIC_DOMAIN: rag.example.test
+          ACME_EMAIL: ops@example.test
+          OTEL_BACKEND_ENDPOINT: https://otel.example.test
+        run: |
+          docker compose config --quiet
+          docker compose -f docker-compose.prod.yml config --quiet
+      - name: Scan built image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: enterprise-rag:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  publish-signed-image:
+    if: github.event_name == 'push'
+    needs: [test, supply-chain, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        name: Build and publish immutable image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+      - uses: sigstore/cosign-installer@v3.8.2
+      - name: Keyless-sign published digest
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: cosign sign --yes ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}
+
+  evaluation-gate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run authenticated RAG quality gate
+        env:
+          RAG_EVALUATION_BEARER_TOKEN: ${{ secrets.RAG_EVALUATION_BEARER_TOKEN }}
+          RAG_EVALUATION_API_URL: ${{ inputs.evaluation_api_url }}
+          RAG_EVALUATION_DATASET_RESOURCE: ${{ inputs.evaluation_dataset_resource }}
+          RAG_EVALUATION_OUTPUT_PATH: target/rag-evaluation/results.json
+        run: >-
+          ./mvnw --batch-mode -DskipTests compile exec:java
+          -Dexec.mainClass=com.rupesh.rag.evaluation.http.HttpRagEvaluator
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rag-evaluation-report
+          path: target/rag-evaluation/results.json
+          if-no-files-found: error
+
+  performance-gate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run JMH chunking complexity benchmark
+        run: >-
+          ./mvnw --batch-mode -DskipTests test-compile exec:java
+          -Dexec.mainClass=org.openjdk.jmh.Main
+          -Dexec.classpathScope=test
+          -Dexec.args="ChunkingComplexityBenchmark -rf json -rff target/jmh-results.json"
+      - name: Enforce near-linear chunking growth
+        run: python3 scripts/verify-jmh-linear.py target/jmh-results.json
+      - name: Run authenticated 10 RPS streaming load gate
+        env:
+          RAG_LOAD_TEST_BEARER_TOKEN: ${{ secrets.RAG_EVALUATION_BEARER_TOKEN }}
+          RAG_LOAD_TEST_API_URL: ${{ inputs.load_test_api_url }}
+          RAG_LOAD_TEST_DATASET_RESOURCE: ${{ inputs.evaluation_dataset_resource }}
+          RAG_LOAD_TEST_OUTPUT_PATH: target/rag-load-test/results.json
+          RAG_LOAD_TEST_CONCURRENCY: "10"
+          RAG_LOAD_TEST_MEASURED_ITERATIONS: "1000"
+          RAG_LOAD_TEST_STREAMING: "true"
+          RAG_LOAD_TEST_ENFORCE_THRESHOLDS: "true"
+        run: >-
+          ./mvnw --batch-mode -DskipTests compile exec:java
+          -Dexec.mainClass=com.rupesh.rag.evaluation.http.HttpRagLoadTester
+      - name: Upload performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rag-performance-evidence
+          path: |
+            target/jmh-results.json
+            target/rag-load-test/results.json
+          if-no-files-found: error
