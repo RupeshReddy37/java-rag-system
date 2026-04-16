@@ -1,143 +1,61 @@
-# Java RAG System — Full Architecture
+# Enterprise RAG Backend Architecture
 
-## System overview
+## Runtime topology
 
 ```mermaid
-flowchart TB
-    subgraph Client
-        UI[Browser / Postman]
-    end
-
-    subgraph SpringBoot["Spring Boot API :8080"]
-        DC[DocumentController]
-        RC[RetrievalController]
-        SH[SystemHealthController]
-        SD[SpringDoc OpenAPI]
-    end
-
-    subgraph Ingestion["Ingestion pipeline"]
-        REG[DocumentRegistrationService]
-        EXT[DocumentExtractionOrchestrator]
-        CLN[DocumentProcessingService]
-        ING[DocumentIngestionPipeline]
-    end
-
-    subgraph Retrieval["Retrieval pipeline"]
-        RPS[RetrievalPipelineService]
-        QR[QueryRewriterService]
-        EMB[EmbeddingQueryService]
-        SRCH[CandidateRetrievalService]
-        GEN[GenerationService]
-    end
-
-    subgraph External
-        PG[(PostgreSQL)]
-        QD[(Qdrant)]
-        OL[Ollama]
-        FS[uploads/ disk]
-    end
-
-    UI --> DC & RC & SD & SH
-    DC --> REG --> EXT --> CLN --> ING
-    ING --> PG & QD & OL
-    REG --> FS & PG
-    RC --> RPS
-    RPS --> QR --> EMB --> SRCH --> GEN
-    RPS --> PG & QD & OL
+flowchart LR
+    C[Client] --> P[Caddy TLS]
+    P --> A[Spring Boot API replicas]
+    A --> PG[(PostgreSQL)]
+    A --> Q[(Qdrant)]
+    A --> LLM[Chat and rerank providers]
+    A --> S3[(Versioned encrypted S3)]
+    PG --> W1[Worker 1]
+    PG --> W2[Worker 2]
+    W1 --> S3
+    W2 --> S3
+    W1 --> Q
+    W2 --> Q
+    W1 --> EMB[Embedding provider]
+    W2 --> EMB
 ```
 
----
+API nodes authenticate JWTs, enforce tenant and access-tag authorization, persist source uploads, and queue durable ingestion jobs. Worker nodes claim jobs with PostgreSQL leases and fencing epochs. API and worker database credentials are separate: API connections are subject to forced RLS and worker connections use an explicit `BYPASSRLS` role.
 
-## HTTP endpoints
+## Ingestion
+
+1. `DocumentCommandController` validates authorization, idempotency, quotas, MIME policy, and upload limits.
+2. `DocumentCommandService` stores the source through `DocumentStorage`, persists a pending immutable version, and queues an ingestion job.
+3. `IngestionPipelineOrchestrator` runs malware scanning, bounded parsing/OCR, normalization, recursive chunking, batched embeddings, relational persistence, and Qdrant indexing outside long database transactions.
+4. Exact Qdrant and relational chunk counts are validated before atomically activating the new version.
+5. Retries clean prior artifacts and vectors through storage/index abstractions. Leases and execution epochs fence stale workers.
+6. `IndexReconciliationScheduler` continuously checks READY versions for PostgreSQL/Qdrant count drift.
+
+Artifacts and source documents are tenant-scoped in local development and encrypted objects in S3 production. Deletion is retention-controlled, lease-protected, and idempotently purges vectors, artifacts, relational chunks, manifests, and source objects.
+
+## Retrieval
+
+1. The API resolves the authenticated tenant, access tags, and active document versions.
+2. Query embedding and PostgreSQL full-text retrieval run concurrently with bounded candidate counts.
+3. Qdrant filters always include tenant, active version, embedding model, and ACL constraints.
+4. Reciprocal-rank fusion, reranking, neighbor expansion, deduplication, and context budgeting select final evidence.
+5. Generation uses evidence-only prompting, returns source citations, supports SSE streaming, and persists operational diagnostics without exposing them to ordinary callers.
+
+## Public endpoints
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/api/documents/test` | API health |
-| POST | `/api/documents/upload` | Multipart upload (`file` or `files`) |
-| POST | `/api/documents/{id}/reindex` | Re-run pipeline from stored file |
-| POST | `/api/chat` | RAG question → answer + sources |
-| POST | `/api/retrieval/query` | Same as chat |
-| GET | `/api/system/health` | Classpath / OpenAPI diagnostic |
-| GET | `/v3/api-docs` | OpenAPI JSON |
-| GET | `/swagger-ui/index.html` | Swagger UI |
+|---|---|---|
+| `POST` | `/api/v1/documents` | Upload a document |
+| `POST` | `/api/v1/documents/{id}/reindex` | Build and activate a new version |
+| `DELETE` | `/api/v1/documents/{id}` | Request retention-controlled deletion |
+| `GET` | `/api/v1/ingestion-jobs/{id}` | Read tenant-scoped job status |
+| `POST` | `/api/v1/queries` | Synchronous hybrid RAG query |
+| `POST` | `/api/v1/queries:stream` | Streaming hybrid RAG query |
+| `GET` | `/actuator/health/readiness` | Dependency-aware readiness |
+| `GET` | `/actuator/health/liveness` | Process liveness |
 
----
+Unversioned endpoint aliases exist for transition compatibility. New integrations must use `/api/v1`.
 
-## Ingestion pipeline (upload → vectors)
+## Data ownership
 
-Each step logs to `ingestion_logs` (stages: STRUCTURING, METADATA, CHUNKING, EMBEDDING, INDEXING).
-
-| Step | Component | What happens |
-|------|-----------|----------------|
-| 1 | **DocumentController** | Accepts multipart; validates non-empty |
-| 2 | **DocumentService** | SHA-256 dedup; skip duplicates |
-| 3 | **DocumentRegistrationService** | Save `documents` row; store file under `uploads/{documentId}/` |
-| 4 | **DocumentIngestionService** | Orchestrates async/sync processing |
-| 5 | **DocumentExtractionOrchestrator** | PDF/TXT → raw text + page count |
-| 6 | **DocumentProcessingService** | Unicode normalize, headers/footers, hyphen repair, English check → `CleanDocument` |
-| 7 | **DocumentStructuringService** | Detect title, sections, hierarchy → `DocumentStructure` |
-| 8 | **DocumentIngestionPipeline — METADATA** | Persist `document_metadata` (pages, sections, mime) |
-| 9 | **RecursiveChunker** | Per section: section → paragraph → sentence → token splits with overlap |
-| 10 | **ChunkRepository** | Save `chunks` + `chunks_metadata` (index, page, section, qdrant point id) |
-| 11 | **OllamaEmbeddingClient** | Batch embed chunk texts (`nomic-embed-text`, 768-d) |
-| 12 | **QdrantVectorStore** | Upsert points with payload (documentId, chunkId, section, text, …) |
-| 13 | **Document status** | Mark document `COMPLETED` (or failed stage) |
-
-**Re-index:** `POST /api/documents/{id}/reindex` reads file from disk and runs steps 5–13 again.
-
----
-
-## Retrieval pipeline (question → answer)
-
-Logged in `retrieval_logs`.
-
-| Step | Component | What happens |
-|------|-----------|----------------|
-| 1 | **RetrievalController** | `ChatRequest`: query, optional `sessionId`, `topK`, filters |
-| 2 | **ConversationMemoryService** | Load recent turns for `sessionId` |
-| 3 | **QueryRewriterService** | Expand pronouns / follow-ups → standalone retrieval query |
-| 4 | **QueryUnderstandingService** | Heuristic intent + topic |
-| 5 | **EmbeddingQueryService** | Preprocess + optional expansion; embed via Ollama |
-| 6 | **CandidateRetrievalService** | Qdrant vector search (+ optional hybrid ILIKE on Postgres) |
-| 7 | **MetadataFilteringService** | Filter by `documentId` / section if requested |
-| 8 | **RerankingService** | Heuristic rerank to `finalTopK` |
-| 9 | **NeighborChunkExpansionService** | Pull adjacent chunk indices for continuity |
-| 10 | **RetrievalDeduplicationService** | Dedupe by chunk id, then by content |
-| 11 | **ContextAssemblyService** | Order chunks; build context block |
-| 12 | **ContextBudgetService** | Trim to token budget |
-| 13 | **PromptBuilderService** | System + context + user question (anti-hallucination rules) |
-| 14 | **GenerationService** | Ollama chat completion (`llama3.2` default) |
-| 15 | **Response** | Answer, citations, timings, `rewrittenQuery` |
-
----
-
-## Data stores
-
-| Store | Contents |
-|-------|----------|
-| **PostgreSQL** | `documents`, `document_metadata`, `chunks`, `chunks_metadata`, `ingestion_logs`, `retrieval_logs` |
-| **Qdrant** | Collection `rag_chunks` — vectors + payload per chunk |
-| **Disk** | `uploads/{documentId}/` original files |
-| **Ollama** | Embeddings + LLM generation |
-
----
-
-## Prerequisites for a working system
-
-1. PostgreSQL on `localhost:5432` / database `ragdb`
-2. Qdrant on `localhost:6333`, collection created at startup
-3. Ollama on `localhost:11434` with `nomic-embed-text` and your LLM model pulled
-4. App started with **full Maven classpath** (see Swagger note below)
-
----
-
-## Swagger / OpenAPI requirement
-
-SpringDoc is declared in `pom.xml`. It only works when `org.springdoc` JARs are on the **runtime** classpath.
-
-- **Works:** `mvn spring-boot:run`, `java -jar target/java-rag-system-0.0.1-SNAPSHOT.jar`
-- **Often fails:** VS Code “Run Java” with a stale Language Server classpath → 404 `No static resource v3/api-docs`
-
-Check: `GET http://localhost:8080/api/system/health` — `springdocOnClasspath` must be `true`.
-
-Fix IDE: **Java: Clean Java Language Server Workspace** → Reload → `mvn clean compile` → run **JavaRagSystemApplication** from `.vscode/launch.json`.
+PostgreSQL is authoritative for tenants, document/version state, jobs, chunks, ACLs, audits, usage, and retrieval diagnostics. S3 is authoritative for source files and extraction artifacts. Qdrant is a rebuildable serving index. Old vector generations remain available through the rollback window; changing embedding dimensions requires a new collection and a measured backfill/shadow rollout.
