@@ -15,12 +15,10 @@ spring:
         model: ${enterprise.rag.models.spring-ai.ollama.chat-model:${LLM_MODEL:llama3.2:latest}}
       embedding:
         model: ${enterprise.rag.models.spring-ai.ollama.embedding-model:${EMBEDDING_MODEL:nomic-embed-text:latest}}
-  profiles:
-    default: dev
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/ragdb}
     username: ${SPRING_DATASOURCE_USERNAME:postgres}
-    password: ${SPRING_DATASOURCE_PASSWORD:postgres}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: ${DB_MAX_POOL_SIZE:20}
@@ -28,6 +26,8 @@ spring:
       idle-timeout: ${DB_IDLE_TIMEOUT:30000}
       connection-timeout: ${DB_CONNECTION_TIMEOUT:20000}
       max-lifetime: ${DB_MAX_LIFETIME:1800000}
+      keepalive-time: ${DB_KEEPALIVE_TIME:300000}
+      validation-timeout: ${DB_VALIDATION_TIMEOUT:5000}
   jpa:
     open-in-view: false
     hibernate:
@@ -35,14 +35,13 @@ spring:
     properties:
       hibernate:
         format_sql: false
-        dialect: org.hibernate.dialect.PostgreSQLDialect
         connection:
           timezone: UTC
         jdbc:
           time_zone: UTC
   flyway:
     enabled: true
-    baseline-on-migrate: true
+    baseline-on-migrate: false
   task:
     execution:
       thread-name-prefix: rag-worker-
@@ -54,12 +53,8 @@ spring:
     multipart:
       max-file-size: ${MAX_FILE_SIZE:100MB}
       max-request-size: ${MAX_REQUEST_SIZE:100MB}
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: ${JWT_ISSUER_URI:http://localhost:9000/realms/rag}
-
+  lifecycle:
+    timeout-per-shutdown-phase: ${SHUTDOWN_TIMEOUT:30s}
 management:
   endpoints:
     web:
@@ -70,15 +65,26 @@ management:
       probes:
         enabled: true
       show-details: when_authorized
+      group:
+        readiness:
+          include: readinessState,db,qdrant,documentStorage
   tracing:
     sampling:
-      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+      probability: ${TRACING_SAMPLING_PROBABILITY:0.1}
   otlp:
     tracing:
       endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
 
 server:
   port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  tomcat:
+    connection-timeout: ${SERVER_CONNECTION_TIMEOUT:10s}
+    accept-count: ${SERVER_ACCEPT_COUNT:100}
+    max-connections: ${SERVER_MAX_CONNECTIONS:1000}
+    threads:
+      max: ${SERVER_MAX_THREADS:200}
+      min-spare: ${SERVER_MIN_SPARE_THREADS:10}
 
 logging:
   level:
@@ -88,50 +94,47 @@ logging:
 
 springdoc:
   api-docs:
-    enabled: true
+    enabled: ${SPRINGDOC_ENABLED:false}
     path: /v3/api-docs
   swagger-ui:
-    enabled: true
+    enabled: ${SPRINGDOC_ENABLED:false}
     path: /swagger-ui.html
-
-rag:
-  qdrant:
-    host: ${QDRANT_HOST:localhost}
-    port: ${QDRANT_PORT:6333}
-    grpc-port: ${QDRANT_GRPC_PORT:6334}
-    collection-name: ${QDRANT_COLLECTION:rag_chunks}
-  embedding:
-    provider: ${EMBEDDING_PROVIDER:ollama}
-    model: ${EMBEDDING_MODEL:nomic-embed-text:latest}
-    dimensions: ${EMBEDDING_DIMENSIONS:768}
-    batch-size: ${EMBEDDING_BATCH_SIZE:20}
-  llm:
-    provider: ${LLM_PROVIDER:ollama}
-    model: ${LLM_MODEL:llama3.2:latest}
-    base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
-  retrieval:
-    conversation:
-      enabled: ${RAG_CONVERSATION_ENABLED:false}
-  upload:
-    dir: ${UPLOAD_DIR:uploads}
-    max-size: ${MAX_UPLOAD_SIZE:1000MB}
-    allowed-mime-types:
-      - application/pdf
-      - text/plain
-      - text/csv
-      - application/msword
-      - application/vnd.openxmlformats-officedocument.wordprocessingml.document
 
 enterprise:
   rag:
+    http:
+      connect-timeout-seconds: ${RAG_HTTP_CONNECT_TIMEOUT_SECONDS:5}
+      read-timeout-seconds: ${RAG_HTTP_READ_TIMEOUT_SECONDS:90}
+    resilience:
+      max-attempts: ${RAG_RESILIENCE_MAX_ATTEMPTS:3}
+      initial-backoff-ms: ${RAG_RESILIENCE_INITIAL_BACKOFF_MS:200}
+      max-backoff-ms: ${RAG_RESILIENCE_MAX_BACKOFF_MS:2000}
+      circuit-failure-threshold: ${RAG_RESILIENCE_CIRCUIT_FAILURE_THRESHOLD:5}
+      circuit-open-seconds: ${RAG_RESILIENCE_CIRCUIT_OPEN_SECONDS:30}
+      provider-bulkhead-max-concurrent-calls: ${RAG_RESILIENCE_PROVIDER_BULKHEAD_MAX_CONCURRENT_CALLS:32}
+      provider-bulkhead-acquire-timeout-ms: ${RAG_RESILIENCE_PROVIDER_BULKHEAD_ACQUIRE_TIMEOUT_MS:100}
+    retention:
+      document-deletion-grace-seconds: ${RAG_DOCUMENT_DELETION_GRACE_SECONDS:604800}
+      purge-batch-size: ${RAG_RETENTION_PURGE_BATCH_SIZE:20}
+      purge-interval-ms: ${RAG_RETENTION_PURGE_INTERVAL_MS:60000}
+      purge-lease-seconds: ${RAG_RETENTION_PURGE_LEASE_SECONDS:900}
+    rate-limit:
+      enabled: ${RAG_RATE_LIMIT_ENABLED:true}
+      query-requests-per-minute: ${RAG_QUERY_REQUESTS_PER_MINUTE:120}
+      write-requests-per-minute: ${RAG_WRITE_REQUESTS_PER_MINUTE:30}
+    runtime:
+      role: ${RAG_RUNTIME_ROLE:COMBINED}
     security:
-      enabled: ${RAG_SECURITY_ENABLED:false}
+      enabled: ${RAG_SECURITY_ENABLED:true}
       default-tenant-id: ${RAG_DEFAULT_TENANT:default-tenant}
+      issuer-uri: ${JWT_ISSUER_URI:}
+      audience: ${JWT_AUDIENCE:}
+      tenant-claim: ${JWT_TENANT_CLAIM:tenant_id}
     qdrant:
       host: ${QDRANT_HOST:localhost}
       port: ${QDRANT_PORT:6333}
       grpc-port: ${QDRANT_GRPC_PORT:6334}
-      collection-name: ${QDRANT_COLLECTION:rag_chunks}
+      collection-name: ${QDRANT_COLLECTION:rag_chunks_v1}
     storage:
       provider: ${RAG_STORAGE_PROVIDER:local}
       base-path: ${RAG_STORAGE_BASE_PATH:uploads/enterprise}
@@ -144,12 +147,34 @@ enterprise:
       s3-key-prefix: ${RAG_STORAGE_S3_KEY_PREFIX:documents}
       s3-path-style-access: ${RAG_STORAGE_S3_PATH_STYLE_ACCESS:false}
       s3-resolve-cache-path: ${RAG_STORAGE_S3_RESOLVE_CACHE_PATH:uploads/cache}
+      s3-sse-algorithm: ${RAG_STORAGE_S3_SSE_ALGORITHM:AES256}
+      s3-kms-key-id: ${RAG_STORAGE_S3_KMS_KEY_ID:}
+    reconciliation:
+      batch-size: ${RAG_RECONCILIATION_BATCH_SIZE:100}
+      interval-ms: ${RAG_RECONCILIATION_INTERVAL_MS:300000}
+      initial-delay-ms: ${RAG_RECONCILIATION_INITIAL_DELAY_MS:60000}
     ingestion:
       async-enabled: ${RAG_INGESTION_ASYNC_ENABLED:true}
       poll-interval-ms: ${RAG_INGESTION_POLL_INTERVAL_MS:5000}
       max-retries: ${RAG_INGESTION_MAX_RETRIES:3}
       batch-size: ${RAG_INGESTION_BATCH_SIZE:32}
+      dispatch-batch-size: ${RAG_INGESTION_DISPATCH_BATCH_SIZE:20}
+      executor-threads: ${RAG_INGESTION_EXECUTOR_THREADS:2}
+      executor-queue-capacity: ${RAG_INGESTION_EXECUTOR_QUEUE_CAPACITY:20}
+      lease-duration-seconds: ${RAG_INGESTION_LEASE_DURATION_SECONDS:900}
+      worker-id: ${RAG_WORKER_ID:${HOSTNAME:worker-local}}
       running-timeout-seconds: ${RAG_INGESTION_RUNNING_TIMEOUT_SECONDS:900}
+      max-file-bytes: ${RAG_INGESTION_MAX_FILE_BYTES:104857600}
+      max-pages: ${RAG_INGESTION_MAX_PAGES:500}
+      max-extracted-characters: ${RAG_INGESTION_MAX_EXTRACTED_CHARACTERS:5000000}
+      max-csv-rows: ${RAG_INGESTION_MAX_CSV_ROWS:100000}
+      max-embedded-images: ${RAG_INGESTION_MAX_EMBEDDED_IMAGES:10000}
+      max-image-pixels: ${RAG_INGESTION_MAX_IMAGE_PIXELS:250000000}
+      max-decompressed-bytes: ${RAG_INGESTION_MAX_DECOMPRESSED_BYTES:536870912}
+      extraction-timeout-seconds: ${RAG_INGESTION_EXTRACTION_TIMEOUT_SECONDS:120}
+      antivirus-enabled: ${RAG_ANTIVIRUS_ENABLED:false}
+      antivirus-command: ${RAG_ANTIVIRUS_COMMAND:clamscan}
+      antivirus-timeout-seconds: ${RAG_ANTIVIRUS_TIMEOUT_SECONDS:120}
     ingestion-load-test:
       api-url: ${RAG_INGESTION_LOAD_TEST_API_URL:http://localhost:8080/api/documents}
       job-status-url: ${RAG_INGESTION_LOAD_TEST_JOB_STATUS_URL:http://localhost:8080/api/ingestion-jobs}
@@ -168,33 +193,60 @@ enterprise:
       dense-top-k: ${RAG_RETRIEVAL_DENSE_TOP_K:40}
       lexical-top-k: ${RAG_RETRIEVAL_LEXICAL_TOP_K:40}
       final-top-k: ${RAG_RETRIEVAL_FINAL_TOP_K:8}
+      executor-threads: ${RAG_RETRIEVAL_EXECUTOR_THREADS:8}
+      executor-queue-capacity: ${RAG_RETRIEVAL_EXECUTOR_QUEUE_CAPACITY:100}
+      stream-executor-threads: ${RAG_STREAM_EXECUTOR_THREADS:8}
+      stream-executor-queue-capacity: ${RAG_STREAM_EXECUTOR_QUEUE_CAPACITY:100}
       max-context-tokens: ${RAG_RETRIEVAL_MAX_CONTEXT_TOKENS:6000}
       conversation-max-history-messages: ${RAG_RETRIEVAL_CONVERSATION_MAX_HISTORY_MESSAGES:12}
       reranker-blend-weight: ${RAG_RETRIEVAL_RERANKER_BLEND_WEIGHT:0.75}
       enable-neighbor-expansion: ${RAG_RETRIEVAL_ENABLE_NEIGHBOR_EXPANSION:true}
       enable-query-expansion: ${RAG_RETRIEVAL_ENABLE_QUERY_EXPANSION:true}
     evaluation:
-      top-k: ${RAG_EVALUATION_TOP_K:5}
-      final-k: ${RAG_EVALUATION_FINAL_K:5}
+      top-k: ${RAG_EVALUATION_TOP_K:20}
+      final-k: ${RAG_EVALUATION_FINAL_K:10}
+      minimum-dataset-size: ${RAG_EVALUATION_MINIMUM_DATASET_SIZE:500}
       dataset-resource: ${RAG_EVALUATION_DATASET_RESOURCE:rag-evaluation/query-test/test.json}
-      api-url: ${RAG_EVALUATION_API_URL:http://localhost:8080/api/query}
+      api-url: ${RAG_EVALUATION_API_URL:http://localhost:8080/api/v1/queries}
       output-path: ${RAG_EVALUATION_OUTPUT_PATH:target/rag-evaluation/results.json}
       connect-timeout-seconds: ${RAG_EVALUATION_CONNECT_TIMEOUT_SECONDS:30}
       request-timeout-seconds: ${RAG_EVALUATION_REQUEST_TIMEOUT_SECONDS:120}
+      bearer-token: ${RAG_EVALUATION_BEARER_TOKEN:}
+      min-success-rate: ${RAG_EVALUATION_MIN_SUCCESS_RATE:1.0}
+      min-recall-at-k: ${RAG_EVALUATION_MIN_RECALL_AT_K:0.95}
+      min-mrr: ${RAG_EVALUATION_MIN_MRR:0.85}
+      min-ndcg: ${RAG_EVALUATION_MIN_NDCG:0.85}
+      min-citation-correctness: ${RAG_EVALUATION_MIN_CITATION_CORRECTNESS:0.90}
+      min-citation-precision: ${RAG_EVALUATION_MIN_CITATION_PRECISION:0.95}
+      min-citation-recall: ${RAG_EVALUATION_MIN_CITATION_RECALL:0.90}
+      min-answer-groundedness: ${RAG_EVALUATION_MIN_ANSWER_GROUNDEDNESS:0.99}
+      max-unsupported-claim-rate: ${RAG_EVALUATION_MAX_UNSUPPORTED_CLAIM_RATE:0.01}
+      min-abstention-f1: ${RAG_EVALUATION_MIN_ABSTENTION_F1:0.90}
+      min-hard-query-hybrid-lift: ${RAG_EVALUATION_MIN_HARD_QUERY_HYBRID_LIFT:0.03}
+      max-p95-latency-ms: ${RAG_EVALUATION_MAX_P95_LATENCY_MS:8000}
     load-test:
       dataset-resource: ${RAG_LOAD_TEST_DATASET_RESOURCE:rag-evaluation/query-test/test.json}
-      api-url: ${RAG_LOAD_TEST_API_URL:http://localhost:8080/api/query}
+      api-url: ${RAG_LOAD_TEST_API_URL:http://localhost:8080/api/v1/queries:stream}
       output-path: ${RAG_LOAD_TEST_OUTPUT_PATH:target/rag-load-test/results.json}
-      concurrency: ${RAG_LOAD_TEST_CONCURRENCY:8}
-      warmup-iterations: ${RAG_LOAD_TEST_WARMUP_ITERATIONS:5}
-      measured-iterations: ${RAG_LOAD_TEST_MEASURED_ITERATIONS:50}
+      concurrency: ${RAG_LOAD_TEST_CONCURRENCY:10}
+      warmup-iterations: ${RAG_LOAD_TEST_WARMUP_ITERATIONS:20}
+      measured-iterations: ${RAG_LOAD_TEST_MEASURED_ITERATIONS:1000}
       connect-timeout-seconds: ${RAG_LOAD_TEST_CONNECT_TIMEOUT_SECONDS:30}
       request-timeout-seconds: ${RAG_LOAD_TEST_REQUEST_TIMEOUT_SECONDS:120}
+      streaming: ${RAG_LOAD_TEST_STREAMING:true}
+      enforce-thresholds: ${RAG_LOAD_TEST_ENFORCE_THRESHOLDS:true}
+      bearer-token: ${RAG_LOAD_TEST_BEARER_TOKEN:}
+      min-throughput-requests-per-second: ${RAG_LOAD_TEST_MIN_THROUGHPUT_RPS:10}
+      max-retrieval-p95-latency-ms: ${RAG_LOAD_TEST_MAX_RETRIEVAL_P95_MS:500}
+      max-retrieval-p99-latency-ms: ${RAG_LOAD_TEST_MAX_RETRIEVAL_P99_MS:1000}
+      max-p95-time-to-first-token-ms: ${RAG_LOAD_TEST_MAX_P95_TTFT_MS:1500}
+      max-p95-latency-ms: ${RAG_LOAD_TEST_MAX_P95_LATENCY_MS:8000}
+      max-error-rate: ${RAG_LOAD_TEST_MAX_ERROR_RATE:0.001}
     chunking:
-      target-tokens: ${RAG_CHUNK_TARGET_TOKENS:600}
-      min-tokens: ${RAG_CHUNK_MIN_TOKENS:300}
-      max-tokens: ${RAG_CHUNK_MAX_TOKENS:900}
-      overlap-tokens: ${RAG_CHUNK_OVERLAP_TOKENS:120}
+      target-tokens: ${RAG_CHUNK_TARGET_TOKENS:500}
+      min-tokens: ${RAG_CHUNK_MIN_TOKENS:250}
+      max-tokens: ${RAG_CHUNK_MAX_TOKENS:700}
+      overlap-tokens: ${RAG_CHUNK_OVERLAP_TOKENS:80}
     ocr:
       enabled: ${RAG_OCR_ENABLED:true}
       provider: ${RAG_OCR_PROVIDER:noop}
@@ -213,6 +265,15 @@ enterprise:
         embedding-model: ${EMBEDDING_MODEL:nomic-embed-text:latest}
         chat-model: ${LLM_MODEL:llama3.2:latest}
         reranker-model: ${RERANKER_MODEL:llama3.2:latest}
+      open-ai:
+        base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+        api-key: ${OPENAI_API_KEY:}
+        embedding-model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-large}
+        chat-model: ${OPENAI_CHAT_MODEL:gpt-5.6-sol}
+      cohere:
+        base-url: ${COHERE_BASE_URL:https://api.cohere.com}
+        api-key: ${COHERE_API_KEY:}
+        reranker-model: ${COHERE_RERANKER_MODEL:rerank-v4.0-pro}
       spring-ai:
         enabled: ${RAG_SPRING_AI_ENABLED:false}
         chat-provider-id: ${RAG_SPRING_AI_CHAT_PROVIDER_ID:spring-ai-ollama}
@@ -232,6 +293,7 @@ enterprise:
       enable-reranker: ${RAG_FEATURE_ENABLE_RERANKER:true}
       enable-ocr: ${RAG_FEATURE_ENABLE_OCR:true}
       enable-legacy-apis: ${RAG_FEATURE_ENABLE_LEGACY_APIS:false}
+      enforce-grounded-citations: ${RAG_FEATURE_ENFORCE_GROUNDED_CITATIONS:false}
     tenants:
       default-limits:
         max-documents: ${RAG_TENANT_MAX_DOCUMENTS:10000}
@@ -241,15 +303,28 @@ enterprise:
       logging:
         request-id-header: ${RAG_LOG_REQUEST_ID_HEADER:X-Request-Id}
         tenant-header: ${RAG_LOG_TENANT_HEADER:X-Tenant-Id}
-        include-stacktrace: ${RAG_LOG_INCLUDE_STACKTRACE:true}
+        include-stacktrace: ${RAG_LOG_INCLUDE_STACKTRACE:false}
 
 ---
 spring:
   config:
     activate:
       on-profile: dev
+  datasource:
+    password: ${SPRING_DATASOURCE_PASSWORD:postgres}
   jpa:
     show-sql: false
+enterprise:
+  rag:
+    runtime:
+      role: COMBINED
+    security:
+      enabled: false
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
 
 ---
 spring:
@@ -266,8 +341,65 @@ spring:
       ddl-auto: create-drop
   flyway:
     enabled: false
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: http://localhost/test
+enterprise:
+  rag:
+    runtime:
+      role: COMBINED
+    security:
+      enabled: false
+    storage:
+      base-path: ${java.io.tmpdir}/java-rag-system-test/documents
+      artifact-path: ${java.io.tmpdir}/java-rag-system-test/artifacts
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  flyway:
+    baseline-on-migrate: false
+  jpa:
+    show-sql: false
+server:
+  shutdown: graceful
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+enterprise:
+  rag:
+    security:
+      enabled: true
+    ingestion:
+      antivirus-enabled: true
+    features:
+      enforce-grounded-citations: true
+    storage:
+      provider: s3
+    models:
+      default-embedding-provider: openai
+      default-chat-provider: openai
+      default-reranker-provider: cohere
+
+---
+spring:
+  config:
+    activate:
+      on-profile: api
+enterprise:
+  rag:
+    runtime:
+      role: API
+
+---
+spring:
+  config:
+    activate:
+      on-profile: worker
+  main:
+    web-application-type: none
+enterprise:
+  rag:
+    runtime:
+      role: WORKER

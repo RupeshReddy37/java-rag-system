@@ -3,9 +3,11 @@
     <springProperty scope="context" name="INCLUDE_STACKTRACE" source="enterprise.rag.observability.logging.include-stacktrace" defaultValue="true"/>
 
     <appender name="JSON_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-        <layout class="com.rupesh.rag.platform.logging.StructuredJsonLayout">
-            <includeStacktrace>${INCLUDE_STACKTRACE}</includeStacktrace>
-        </layout>
+        <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+            <layout class="com.rupesh.rag.platform.logging.StructuredJsonLayout">
+                <includeStacktrace>${INCLUDE_STACKTRACE}</includeStacktrace>
+            </layout>
+        </encoder>
     </appender>
 
     <root level="INFO">
