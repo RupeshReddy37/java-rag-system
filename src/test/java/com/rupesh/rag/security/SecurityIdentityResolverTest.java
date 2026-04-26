@@ -9,6 +9,7 @@ import com.rupesh.rag.platform.config.EnterpriseRagProperties;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -52,7 +53,27 @@ class SecurityIdentityResolverTest {
     }
 
     @Test
-    void fallsBackToDefaultTenantWithoutAuthentication() {
+    void rejectsMissingAuthenticationWhenSecurityEnabled() {
+        assertThatThrownBy(() -> resolver.resolveForDocuments(null, null, null))
+                .isInstanceOf(AuthenticationCredentialsNotFoundException.class);
+    }
+
+    @Test
+    void rejectsAuthenticatedTokenWithoutConfiguredTenantClaim() {
+        Jwt jwt = Jwt.withTokenValue("token")
+                .header("alg", "none")
+                .claim("tenant", "legacy-tenant")
+                .subject("alice")
+                .build();
+
+        assertThatThrownBy(() -> resolver.resolveForDocuments(authenticated(jwt), null, null))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("tenant_id");
+    }
+
+    @Test
+    void developmentModeFallsBackToDefaultTenantWithoutAuthentication() {
+        properties.getSecurity().setEnabled(false);
         EnterprisePrincipalContext context = resolver.resolveForDocuments(null, null, null);
 
         assertThat(context.tenantId()).isEqualTo("default-tenant");

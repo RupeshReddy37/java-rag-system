@@ -12,6 +12,7 @@ import java.util.Set;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 
@@ -43,6 +44,13 @@ public class SecurityIdentityResolver {
                 throw new AccessDeniedException("Requested tenant does not match authenticated tenant");
             }
             return authenticatedTenantId;
+        }
+        if (properties.getSecurity().isEnabled()) {
+            if (!isAuthenticated(authentication)) {
+                throw new AuthenticationCredentialsNotFoundException("Authentication is required");
+            }
+            throw new AccessDeniedException(
+                    "Authenticated token is missing required tenant claim " + properties.getSecurity().getTenantClaim());
         }
         if (requestedTenantId != null && !requestedTenantId.isBlank()) {
             return requestedTenantId.trim();
@@ -82,6 +90,9 @@ public class SecurityIdentityResolver {
             Object claimValue = jwt.getClaims().get(properties.getSecurity().getTenantClaim());
             if (claimValue != null) {
                 return claimValue.toString();
+            }
+            if (properties.getSecurity().isEnabled()) {
+                return null;
             }
             for (String fallback : List.of("tenantId", "tenant", "org")) {
                 Object fallbackValue = jwt.getClaims().get(fallback);
