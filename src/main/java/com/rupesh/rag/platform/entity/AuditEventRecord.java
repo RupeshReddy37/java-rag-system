@@ -44,4 +44,6 @@ public class AuditEventRecord {
     private String payloadJson;
 
     private OffsetDateTime createdAt;
+
+    private OffsetDateTime retentionUntil;
 }
