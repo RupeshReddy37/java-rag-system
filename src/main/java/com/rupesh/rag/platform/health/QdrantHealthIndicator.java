@@ -21,7 +21,7 @@ public class QdrantHealthIndicator implements HealthIndicator {
     public Health health() {
         EnterpriseRagProperties.Qdrant qdrant = properties.getQdrant();
         try {
-            restClientBuilder.baseUrl("http://" + qdrant.getHost() + ":" + qdrant.getPort())
+            restClientBuilder.clone().baseUrl("http://" + qdrant.getHost() + ":" + qdrant.getPort())
                     .build()
                     .get()
                     .uri("/collections")

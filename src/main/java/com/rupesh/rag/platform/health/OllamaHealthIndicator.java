@@ -5,9 +5,15 @@ import java.util.Map;
 import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.stereotype.Component;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.web.client.RestClient;
 
 @Component("ollama")
+@ConditionalOnExpression("""
+        '${enterprise.rag.models.default-embedding-provider:ollama}'.equalsIgnoreCase('ollama')
+        || '${enterprise.rag.models.default-chat-provider:ollama}'.equalsIgnoreCase('ollama')
+        || '${enterprise.rag.models.default-reranker-provider:heuristic}'.equalsIgnoreCase('ollama')
+        """)
 public class OllamaHealthIndicator implements HealthIndicator {
 
     private final EnterpriseRagProperties properties;
@@ -22,7 +28,7 @@ public class OllamaHealthIndicator implements HealthIndicator {
     public Health health() {
         String baseUrl = properties.getModels().getOllama().getBaseUrl();
         try {
-            Object response = restClientBuilder.baseUrl(baseUrl)
+            Object response = restClientBuilder.clone().baseUrl(baseUrl)
                     .build()
                     .get()
                     .uri("/api/tags")

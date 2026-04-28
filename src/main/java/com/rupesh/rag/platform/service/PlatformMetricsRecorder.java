@@ -53,6 +53,32 @@ public class PlatformMetricsRecorder {
         recordQuery(rerankerProvider, "COMPLETED", totalDuration, denseCandidateCount, lexicalCandidateCount, finalChunkCount);
     }
 
+    public void recordProviderCall(String provider, String outcome, int attempts, Duration duration) {
+        Timer.builder("rag.provider.call.duration")
+                .description("Outbound provider call latency including retries")
+                .tags(tags("provider", provider, "outcome", outcome))
+                .register(meterRegistry)
+                .record(duration);
+        DistributionSummary.builder("rag.provider.call.attempts")
+                .description("Attempts used by outbound provider calls")
+                .tags(tags("provider", provider, "outcome", outcome))
+                .register(meterRegistry)
+                .record(attempts);
+    }
+
+    public void recordReconciliation(String outcome, long relationalChunks, long vectorChunks) {
+        Counter.builder("rag.reconciliation.count")
+                .description("Count of version reconciliation checks")
+                .tags(tags("outcome", outcome))
+                .register(meterRegistry)
+                .increment();
+        DistributionSummary.builder("rag.reconciliation.chunk.drift")
+                .description("Absolute chunk-count drift between PostgreSQL and Qdrant")
+                .tags(tags("outcome", outcome))
+                .register(meterRegistry)
+                .record(Math.abs(relationalChunks - vectorChunks));
+    }
+
     public void recordQuery(
             String rerankerProvider,
             String status,
