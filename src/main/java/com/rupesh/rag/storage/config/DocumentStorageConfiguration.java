@@ -53,7 +53,7 @@ public class DocumentStorageConfiguration {
             builder.credentialsProvider(StaticCredentialsProvider.create(
                     AwsBasicCredentials.create(storage.getS3AccessKey(), storage.getS3SecretKey())));
         } else {
-            builder.credentialsProvider(DefaultCredentialsProvider.create());
+            builder.credentialsProvider(DefaultCredentialsProvider.builder().build());
         }
 
         return builder.build();

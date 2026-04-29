@@ -5,10 +5,12 @@ import com.rupesh.rag.storage.spi.DocumentStorage;
 import jakarta.annotation.PostConstruct;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import software.amazon.awssdk.core.ResponseInputStream;
@@ -16,11 +18,14 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
 public class S3DocumentStorage implements DocumentStorage {
 
     private static final String S3_SCHEME = "s3://";
+    private static final Pattern SAFE_TENANT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
 
     private final EnterpriseRagProperties properties;
     private final S3Client s3Client;
@@ -42,11 +47,7 @@ public class S3DocumentStorage implements DocumentStorage {
     public StoredDocument store(String tenantId, MultipartFile file) throws IOException {
         String bucket = bucket();
         String key = buildObjectKey(tenantId, file.getOriginalFilename());
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucket)
-                .key(key)
-                .contentType(file.getContentType())
-                .build();
+        PutObjectRequest request = encryptedPutRequest(bucket, key, file.getContentType());
         try (InputStream inputStream = file.getInputStream()) {
             s3Client.putObject(request, RequestBody.fromInputStream(inputStream, file.getSize()));
         }
@@ -59,7 +60,8 @@ public class S3DocumentStorage implements DocumentStorage {
             throw new IllegalArgumentException("Unsupported S3 storage path: " + storagePath);
         }
         S3Location location = parse(storagePath);
-        Path target = cachePath.resolve(UUID.nameUUIDFromBytes(storagePath.getBytes()) + "_" + fileName(location.key()))
+        Path target = cachePath.resolve(UUID.nameUUIDFromBytes(storagePath.getBytes(StandardCharsets.UTF_8))
+                        + "_" + fileName(location.key()))
                 .normalize();
         if (Files.exists(target)) {
             return target;
@@ -78,6 +80,58 @@ public class S3DocumentStorage implements DocumentStorage {
         }
     }
 
+    @Override
+    public void delete(String storagePath) {
+        if (!StringUtils.hasText(storagePath) || !storagePath.startsWith(S3_SCHEME)) {
+            throw new IllegalArgumentException("Unsupported S3 storage path: " + storagePath);
+        }
+        S3Location location = parse(storagePath);
+        s3Client.deleteObject(DeleteObjectRequest.builder()
+                .bucket(location.bucket())
+                .key(location.key())
+                .build());
+        if (cachePath != null) {
+            Path cached = cachePath.resolve(UUID.nameUUIDFromBytes(storagePath.getBytes(StandardCharsets.UTF_8))
+                            + "_" + fileName(location.key()))
+                    .normalize();
+            try {
+                Files.deleteIfExists(cached);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Deleted S3 object but failed to remove its local cache", ex);
+            }
+        }
+    }
+
+    @Override
+    public String storeArtifact(
+            String tenantId,
+            UUID documentId,
+            UUID documentVersionId,
+            String artifactType,
+            Path source) throws IOException {
+        validateTenant(tenantId);
+        if (artifactType == null || !artifactType.matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new IllegalArgumentException("Invalid artifact type");
+        }
+        String key = prefixedKey("artifacts/%s/%s/%s/%s.json".formatted(
+                tenantId,
+                documentId,
+                documentVersionId,
+                artifactType.toLowerCase(java.util.Locale.ROOT)));
+        s3Client.putObject(
+                encryptedPutRequest(bucket(), key, "application/json"),
+                RequestBody.fromFile(source));
+        return S3_SCHEME + bucket() + "/" + key;
+    }
+
+    @Override
+    public void deleteArtifact(String artifactPath) {
+        if (artifactPath == null || artifactPath.isBlank()) {
+            return;
+        }
+        delete(artifactPath);
+    }
+
     private String bucket() {
         if (!StringUtils.hasText(properties.getStorage().getS3Bucket())) {
             throw new IllegalStateException("enterprise.rag.storage.s3-bucket must be configured when provider=s3");
@@ -85,12 +139,41 @@ public class S3DocumentStorage implements DocumentStorage {
         return properties.getStorage().getS3Bucket();
     }
 
+    private PutObjectRequest encryptedPutRequest(String bucket, String key, String contentType) {
+        PutObjectRequest.Builder builder = PutObjectRequest.builder()
+                .bucket(bucket)
+                .key(key)
+                .contentType(contentType);
+        String algorithm = properties.getStorage().getS3SseAlgorithm();
+        if (StringUtils.hasText(algorithm)) {
+            builder.serverSideEncryption(ServerSideEncryption.fromValue(algorithm));
+            if ("aws:kms".equalsIgnoreCase(algorithm)
+                    && StringUtils.hasText(properties.getStorage().getS3KmsKeyId())) {
+                builder.ssekmsKeyId(properties.getStorage().getS3KmsKeyId());
+            }
+        }
+        return builder.build();
+    }
+
     private String buildObjectKey(String tenantId, String originalFilename) {
-        String prefix = properties.getStorage().getS3KeyPrefix();
-        String normalizedPrefix = StringUtils.hasText(prefix) ? prefix.strip().replace('\\', '/').replaceAll("^/+", "").replaceAll("/+$", "") : "";
+        validateTenant(tenantId);
         String safeName = StringUtils.hasText(originalFilename) ? Path.of(originalFilename).getFileName().toString() : "document.bin";
         String key = tenantId + "/" + UUID.randomUUID() + "_" + safeName;
+        return prefixedKey(key);
+    }
+
+    private String prefixedKey(String key) {
+        String prefix = properties.getStorage().getS3KeyPrefix();
+        String normalizedPrefix = StringUtils.hasText(prefix)
+                ? prefix.strip().replace('\\', '/').replaceAll("^/+", "").replaceAll("/+$", "")
+                : "";
         return normalizedPrefix.isEmpty() ? key : normalizedPrefix + "/" + key;
+    }
+
+    private static void validateTenant(String tenantId) {
+        if (tenantId == null || !SAFE_TENANT.matcher(tenantId).matches()) {
+            throw new IllegalArgumentException("Invalid tenant identifier");
+        }
     }
 
     private static S3Location parse(String storagePath) {
