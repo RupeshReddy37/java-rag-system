@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/ingestion-jobs")
+@RequestMapping({"/api/ingestion-jobs", "/api/v1/ingestion-jobs"})
 @RequiredArgsConstructor
 public class IngestionJobController {
 

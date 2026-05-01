@@ -12,11 +12,12 @@ import com.rupesh.rag.security.EnterprisePrincipalContext;
 import com.rupesh.rag.security.SecurityIdentityResolver;
 import java.util.List;
 import java.util.UUID;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(IngestionJobController.class)
@@ -26,14 +27,15 @@ class IngestionJobControllerTest {
     @Autowired
     private MockMvc mockMvc;
 
-    @MockBean
+    @MockitoBean
     private IngestionJobQueryService ingestionJobQueryService;
 
-    @MockBean
+    @MockitoBean
     private SecurityIdentityResolver securityIdentityResolver;
 
-    @Test
-    void returnsTenantScopedJobView() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/ingestion-jobs/{jobId}", "/api/v1/ingestion-jobs/{jobId}"})
+    void returnsTenantScopedJobViewFromLegacyAndV1Routes(String route) throws Exception {
         UUID jobId = UUID.randomUUID();
         UUID documentId = UUID.randomUUID();
         UUID versionId = UUID.randomUUID();
@@ -56,7 +58,7 @@ class IngestionJobControllerTest {
                                 .build()))
                         .build());
 
-        mockMvc.perform(get("/api/ingestion-jobs/{jobId}", jobId))
+        mockMvc.perform(get(route, jobId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.jobId").value(jobId.toString()))
                 .andExpect(jsonPath("$.documentId").value(documentId.toString()))
