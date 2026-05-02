@@ -89,7 +89,8 @@ public class TesseractCliOcrExtractor implements OcrExtractor {
         try (PDDocument document = Loader.loadPDF(path.toFile())) {
             PDFRenderer renderer = new PDFRenderer(document);
             List<OcrPageResult> results = new ArrayList<>();
-            for (int pageIndex = 0; pageIndex < document.getNumberOfPages(); pageIndex++) {
+            int pageLimit = Math.min(document.getNumberOfPages(), properties.getIngestion().getMaxPages());
+            for (int pageIndex = 0; pageIndex < pageLimit; pageIndex++) {
                 BufferedImage image = renderer.renderImageWithDPI(pageIndex, properties.getOcr().getRenderDpi(), ImageType.RGB);
                 results.add(ocrPageImage(image, pageIndex + 1));
             }

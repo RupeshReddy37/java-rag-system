@@ -67,8 +67,8 @@ class ParserRouterTest {
         Files.write(file, new byte[] {1, 2, 3});
 
         assertThatThrownBy(() -> router.parse(file, "blob.bin", "application/octet-stream"))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("No parser registered");
+                .isInstanceOf(com.rupesh.rag.common.exception.InvalidFileException.class)
+                .hasMessageContaining("Unsupported detected MIME type");
     }
 
     private static final class TestOcrExtractor implements OcrExtractor {

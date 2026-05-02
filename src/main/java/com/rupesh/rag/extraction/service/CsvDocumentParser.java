@@ -2,6 +2,8 @@ package com.rupesh.rag.extraction.service;
 
 import com.rupesh.rag.extraction.model.ParsedDocument;
 import com.rupesh.rag.extraction.model.ParsedSection;
+import com.rupesh.rag.common.exception.InvalidFileException;
+import com.rupesh.rag.platform.config.EnterpriseRagProperties;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -14,9 +16,21 @@ import java.util.Map;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVRecord;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @Component
 public class CsvDocumentParser implements com.rupesh.rag.extraction.spi.DocumentParser {
+
+    private final EnterpriseRagProperties properties;
+
+    public CsvDocumentParser() {
+        this(new EnterpriseRagProperties());
+    }
+
+    @Autowired
+    public CsvDocumentParser(EnterpriseRagProperties properties) {
+        this.properties = properties;
+    }
 
     @Override
     public boolean supports(String mimeType, String fileName) {
@@ -32,6 +46,9 @@ public class CsvDocumentParser implements com.rupesh.rag.extraction.spi.Document
             Iterable<CSVRecord> records = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build().parse(reader);
             int rowNumber = 1;
             for (CSVRecord record : records) {
+                if (rowNumber > properties.getIngestion().getMaxCsvRows()) {
+                    throw new InvalidFileException("CSV exceeds the configured row limit");
+                }
                 Map<String, Object> rowMeta = new LinkedHashMap<>();
                 StringBuilder rowText = new StringBuilder();
                 record.toMap().forEach((key, value) -> {
@@ -48,6 +65,9 @@ public class CsvDocumentParser implements com.rupesh.rag.extraction.spi.Document
                             .metadata(rowMeta)
                             .build());
                     fullText.append(content).append("\n\n");
+                    if (fullText.length() > properties.getIngestion().getMaxExtractedCharacters()) {
+                        throw new InvalidFileException("CSV extracted text exceeds the configured character limit");
+                    }
                 }
                 rowNumber++;
             }
