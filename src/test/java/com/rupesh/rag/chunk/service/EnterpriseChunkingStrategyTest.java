@@ -2,6 +2,8 @@ package com.rupesh.rag.chunk.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.rupesh.rag.chunk.model.ChunkSlice;
+import com.rupesh.rag.common.util.TokenCounter;
 import com.rupesh.rag.extraction.model.ParsedDocument;
 import com.rupesh.rag.extraction.model.ParsedSection;
 import com.rupesh.rag.platform.config.EnterpriseRagProperties;
@@ -33,8 +35,16 @@ class EnterpriseChunkingStrategyTest {
                         .build()))
                 .build();
 
-        assertThat(strategy.chunk(parsedDocument)).isNotEmpty();
-        assertThat(strategy.chunk(parsedDocument).getFirst().getSectionTitle()).isEqualTo("Architecture");
-        assertThat(strategy.chunk(parsedDocument).getFirst().getSubsectionTitle()).isEqualTo("Ingestion");
+        List<ChunkSlice> chunks = strategy.chunk(parsedDocument);
+
+        assertThat(chunks).hasSizeGreaterThan(1);
+        assertThat(chunks).allSatisfy(chunk -> {
+            assertThat(chunk.getSectionTitle()).isEqualTo("Architecture");
+            assertThat(chunk.getSubsectionTitle()).isEqualTo("Ingestion");
+            assertThat(chunk.getSectionPath()).isEqualTo("design.txt > Architecture > Ingestion");
+            assertThat(chunk.getContentKind()).isEqualTo("PROSE");
+            assertThat(chunk.getTokenCount()).isEqualTo(TokenCounter.estimate(chunk.getContent()));
+            assertThat(chunk.getTokenCount()).isLessThanOrEqualTo(25);
+        });
     }
 }
