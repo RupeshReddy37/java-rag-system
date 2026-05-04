@@ -9,5 +9,9 @@ public interface EmbeddingManifestRecordRepository extends JpaRepository<Embeddi
 
     List<EmbeddingManifestRecord> findByDocumentVersionIdOrderByCreatedAtDesc(UUID documentVersionId);
 
+    List<EmbeddingManifestRecord> findByTenantIdAndDocumentVersionIdOrderByCreatedAtDesc(
+            String tenantId,
+            UUID documentVersionId);
+
     void deleteByDocumentVersionId(UUID documentVersionId);
 }

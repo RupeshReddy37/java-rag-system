@@ -9,8 +9,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 @Service
 @RequiredArgsConstructor
@@ -21,16 +23,36 @@ public class QdrantVectorIndex implements VectorIndex {
 
     @Override
     public void ensureCollection(String alias, int dimensions) {
+        if (dimensions <= 0) {
+            throw new IllegalArgumentException("Vector dimensions must be positive");
+        }
         RestClient client = client();
         try {
-            client.get().uri("/collections/{name}", alias).retrieve().toBodilessEntity();
-        } catch (Exception ignored) {
+            CollectionResponse response = client.get()
+                    .uri("/collections/{name}", alias)
+                    .retrieve()
+                    .body(CollectionResponse.class);
+            int existingDimensions = response == null || response.result() == null
+                    || response.result().config() == null || response.result().config().params() == null
+                    || response.result().config().params().vectors() == null
+                    ? 0
+                    : response.result().config().params().vectors().size();
+            if (existingDimensions != dimensions) {
+                throw new IllegalStateException(
+                        "Qdrant collection " + alias + " uses " + existingDimensions
+                                + " dimensions but the active embedding model produces " + dimensions);
+            }
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode() != HttpStatus.NOT_FOUND) {
+                throw ex;
+            }
             client.put()
                     .uri("/collections/{name}", alias)
                     .body(Map.of("vectors", Map.of("size", dimensions, "distance", "Cosine")))
                     .retrieve()
                     .toBodilessEntity();
         }
+        ensurePayloadIndexes(client, alias);
     }
 
     @Override
@@ -46,7 +68,7 @@ public class QdrantVectorIndex implements VectorIndex {
                     "payload", record.payload()));
         }
         client().put()
-                .uri("/collections/{name}/points", alias)
+                .uri("/collections/{name}/points?wait=true", alias)
                 .body(Map.of("points", points))
                 .retrieve()
                 .toBodilessEntity();
@@ -78,19 +100,14 @@ public class QdrantVectorIndex implements VectorIndex {
             }
             String chunkId = value(payload, "chunkId");
             String documentId = value(payload, "documentId");
-            if (chunkId == null || documentId == null) {
+            String documentVersionId = value(payload, "documentVersionId");
+            if (chunkId == null || documentId == null || documentVersionId == null) {
                 continue;
             }
             results.add(RetrievedChunk.builder()
                     .chunkId(UUID.fromString(chunkId))
                     .documentId(UUID.fromString(documentId))
-                    .chunkIndex(intValue(payload, "chunkIndex"))
-                    .sectionTitle(value(payload, "section"))
-                    .subsectionTitle(value(payload, "subsection"))
-                    .pageNumber(intValue(payload, "page"))
-                    .fileName(value(payload, "fileName"))
-                    .documentTitle(value(payload, "documentTitle"))
-                    .content(value(payload, "content"))
+                    .documentVersionId(UUID.fromString(documentVersionId))
                     .vectorScore(point.score())
                     .rerankScore(point.score())
                     .neighborExpanded(false)
@@ -101,15 +118,21 @@ public class QdrantVectorIndex implements VectorIndex {
 
     @Override
     public void deleteDocumentVersion(String alias, UUID documentVersionId) {
-        client().post()
-                .uri("/collections/{name}/points/delete", alias)
-                .body(Map.of(
-                        "filter", Map.of(
-                                "must", List.of(Map.of(
-                                        "key", "documentVersionId",
-                                        "match", Map.of("value", documentVersionId.toString()))))))
-                .retrieve()
-                .toBodilessEntity();
+        try {
+            client().post()
+                    .uri("/collections/{name}/points/delete?wait=true", alias)
+                    .body(Map.of(
+                            "filter", Map.of(
+                                    "must", List.of(Map.of(
+                                            "key", "documentVersionId",
+                                            "match", Map.of("value", documentVersionId.toString()))))))
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode() != HttpStatus.NOT_FOUND) {
+                throw ex;
+            }
+        }
     }
 
     @Override
@@ -132,7 +155,32 @@ public class QdrantVectorIndex implements VectorIndex {
 
     private RestClient client() {
         EnterpriseRagProperties.Qdrant qdrant = properties.getQdrant();
-        return restClientBuilder.baseUrl("http://" + qdrant.getHost() + ":" + qdrant.getPort()).build();
+        return restClientBuilder.clone().baseUrl("http://" + qdrant.getHost() + ":" + qdrant.getPort()).build();
+    }
+
+    private void ensurePayloadIndexes(RestClient client, String alias) {
+        createPayloadIndex(client, alias, "tenantId", "keyword");
+        createPayloadIndex(client, alias, "documentId", "keyword");
+        createPayloadIndex(client, alias, "documentVersionId", "keyword");
+        createPayloadIndex(client, alias, "chunkId", "keyword");
+        createPayloadIndex(client, alias, "embeddingModel", "keyword");
+        createPayloadIndex(client, alias, "languageCode", "keyword");
+        createPayloadIndex(client, alias, "aclTags", "keyword");
+        createPayloadIndex(client, alias, "aclRestricted", "bool");
+    }
+
+    private void createPayloadIndex(RestClient client, String alias, String field, String schema) {
+        try {
+            client.put()
+                    .uri("/collections/{name}/index?wait=true", alias)
+                    .body(Map.of("field_name", field, "field_schema", schema))
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode() != HttpStatus.CONFLICT) {
+                throw ex;
+            }
+        }
     }
 
     private static Map<String, Object> toQdrantFilter(Map<String, Object> filters) {
@@ -180,19 +228,28 @@ public class QdrantVectorIndex implements VectorIndex {
         return value == null ? null : value.toString();
     }
 
-    private static Integer intValue(Map<String, Object> payload, String key) {
-        Object value = payload.get(key);
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        return Integer.parseInt(value.toString());
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record SearchResponse(List<ScoredPoint> result) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private record SearchResponse(List<ScoredPoint> result) {
+    private record CollectionResponse(CollectionResult result) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record CollectionResult(CollectionConfig config) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record CollectionConfig(CollectionParams params) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record CollectionParams(VectorParams vectors) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record VectorParams(int size) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

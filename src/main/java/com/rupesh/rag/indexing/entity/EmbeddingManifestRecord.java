@@ -6,6 +6,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
@@ -17,7 +18,11 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 @Entity
-@Table(name = "embeddings_manifest")
+@Table(
+        name = "embeddings_manifest",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uq_embeddings_manifest_version",
+                columnNames = "document_version_id"))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -31,6 +36,9 @@ public class EmbeddingManifestRecord {
 
     @Column(nullable = false)
     private UUID documentId;
+
+    @Column(insertable = false, updatable = false, length = 128)
+    private String tenantId;
 
     @Column(nullable = false)
     private UUID documentVersionId;
@@ -55,4 +63,8 @@ public class EmbeddingManifestRecord {
     private String metadataJson;
 
     private OffsetDateTime createdAt;
+
+    private OffsetDateTime retentionUntil;
+
+    private OffsetDateTime deletedAt;
 }

@@ -9,5 +9,11 @@ public interface ChunkRecordRepository extends JpaRepository<ChunkRecord, UUID> 
 
     List<ChunkRecord> findByDocumentVersionIdOrderByChunkOrdinalAsc(UUID documentVersionId);
 
+    List<ChunkRecord> findByTenantIdAndDocumentVersionIdOrderByChunkOrdinalAsc(
+            String tenantId,
+            UUID documentVersionId);
+
     void deleteByDocumentVersionId(UUID documentVersionId);
+
+    long countByDocumentVersionId(UUID documentVersionId);
 }

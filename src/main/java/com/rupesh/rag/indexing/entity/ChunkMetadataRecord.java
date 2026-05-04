@@ -6,6 +6,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -16,7 +17,14 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 @Entity
-@Table(name = "chunk_metadata")
+@Table(
+        name = "chunk_metadata",
+        uniqueConstraints = {
+            @UniqueConstraint(
+                    name = "uq_chunk_metadata_version_index",
+                    columnNames = {"document_version_id", "chunk_index"}),
+            @UniqueConstraint(name = "uq_chunk_metadata_chunk", columnNames = "chunk_id")
+        })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -30,6 +38,9 @@ public class ChunkMetadataRecord {
 
     @Column(nullable = false)
     private UUID documentId;
+
+    @Column(insertable = false, updatable = false, length = 128)
+    private String tenantId;
 
     @Column(nullable = false)
     private UUID documentVersionId;
