@@ -11,6 +11,7 @@ public class RetrievedChunk {
 
     private UUID chunkId;
     private UUID documentId;
+    private UUID documentVersionId;
     private Integer chunkIndex;
     private String sectionTitle;
     private String subsectionTitle;

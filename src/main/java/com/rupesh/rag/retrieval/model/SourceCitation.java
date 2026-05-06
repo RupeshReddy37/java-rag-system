@@ -9,6 +9,7 @@ import java.util.UUID;
 @Builder
 public class SourceCitation {
 
+    String citationId;
     UUID documentId;
     UUID chunkId;
     String sectionTitle;

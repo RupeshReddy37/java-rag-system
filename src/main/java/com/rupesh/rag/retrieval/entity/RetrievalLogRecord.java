@@ -61,7 +61,7 @@ public class RetrievalLogRecord {
     @Column(nullable = false)
     private Integer finalChunkCount;
 
-    @Column(nullable = false)
+    @Column(name = "top_k", nullable = false)
     private Integer topK;
 
     private Long embedMs;
