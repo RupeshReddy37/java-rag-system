@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -777,7 +778,7 @@ class EnterpriseQueryServiceTest {
     }
 
     @Test
-    void queryWithoutDocumentIdUsesLatestReadyDocumentForTenant() {
+    void queryWithoutDocumentIdSearchesAllReadyDocumentsForTenant() {
         DocumentRecordRepository documentRepository = mock(DocumentRecordRepository.class);
         DocumentVersionRecordRepository versionRepository = mock(DocumentVersionRecordRepository.class);
         EmbeddingProviderRegistry embeddingProviderRegistry = mock(EmbeddingProviderRegistry.class);
@@ -800,6 +801,8 @@ class EnterpriseQueryServiceTest {
 
         UUID documentId = UUID.randomUUID();
         UUID versionId = UUID.randomUUID();
+        UUID secondDocumentId = UUID.randomUUID();
+        UUID secondVersionId = UUID.randomUUID();
         DocumentRecord readyDocument = DocumentRecord.builder()
                 .id(documentId)
                 .tenantId("tenant-a")
@@ -814,9 +817,34 @@ class EnterpriseQueryServiceTest {
                 .uploadedAt(OffsetDateTime.now())
                 .accessTagsJson("[\"tenant-a\"]")
                 .build();
+        DocumentRecord secondReadyDocument = DocumentRecord.builder()
+                .id(secondDocumentId)
+                .tenantId("tenant-a")
+                .fileName("doc-2.txt")
+                .sha256Hash("hash-2")
+                .storagePath("path-2")
+                .fileSize(20L)
+                .mimeType("text/plain")
+                .status(DocumentLifecycleStatus.READY)
+                .activeVersion(1)
+                .activeVersionId(secondVersionId)
+                .uploadedAt(OffsetDateTime.now())
+                .accessTagsJson("[\"tenant-a\"]")
+                .build();
         DocumentVersionRecord version = DocumentVersionRecord.builder()
                 .id(versionId)
                 .documentId(documentId)
+                .versionNumber(1)
+                .status(DocumentVersionStatus.READY)
+                .parserVersion("txt-parser-v1")
+                .embeddingModel("embed")
+                .indexAlias("rag_chunks_doc_v1")
+                .languageCode("en")
+                .createdAt(OffsetDateTime.now())
+                .build();
+        DocumentVersionRecord secondVersion = DocumentVersionRecord.builder()
+                .id(secondVersionId)
+                .documentId(secondDocumentId)
                 .versionNumber(1)
                 .status(DocumentVersionStatus.READY)
                 .parserVersion("txt-parser-v1")
@@ -850,6 +878,7 @@ class EnterpriseQueryServiceTest {
         RetrievedChunk chunk = RetrievedChunk.builder()
                 .chunkId(UUID.randomUUID())
                 .documentId(documentId)
+                .documentVersionId(versionId)
                 .chunkIndex(0)
                 .sectionTitle("Overview")
                 .fileName("doc.txt")
@@ -860,12 +889,13 @@ class EnterpriseQueryServiceTest {
                 .neighborExpanded(false)
                 .build();
 
-        when(documentRepository.findFirstByTenantIdAndStatusOrderByUploadedAtDesc("tenant-a", DocumentLifecycleStatus.READY))
-                .thenReturn(java.util.Optional.of(readyDocument));
-        when(versionRepository.findById(versionId)).thenReturn(java.util.Optional.of(version));
+        when(documentRepository.findByTenantIdAndStatusOrderByUploadedAtDesc("tenant-a", DocumentLifecycleStatus.READY))
+                .thenReturn(List.of(readyDocument, secondReadyDocument));
+        when(versionRepository.findAllById(anyList())).thenReturn(List.of(version, secondVersion));
         when(embeddingProviderRegistry.defaultProvider()).thenReturn(embeddingProvider);
         when(vectorIndex.search(anyString(), anyList(), anyInt(), anyMap())).thenReturn(List.of(chunk));
-        when(lexicalRetriever.search(anyString(), any(UUID.class), anyString(), anyString(), anyInt(), anyList())).thenReturn(List.of(chunk));
+        when(lexicalRetriever.searchCorpus(anyString(), anyList(), anyString(), anyString(), anyInt(), anyList()))
+                .thenReturn(List.of(chunk));
         when(rerankerRegistry.defaultReranker()).thenReturn(reranker);
         when(promptBuilder.build(anyString(), anyList(), anyList())).thenReturn("prompt");
         when(answerGenerator.generate(anyString(), anyString(), anyList())).thenReturn("answer");
@@ -900,9 +930,25 @@ class EnterpriseQueryServiceTest {
 
         QueryResponse response = service.query(request);
 
-        assertThat(response.getActiveVersionId()).isEqualTo(versionId);
+        assertThat(response.getActiveVersionId()).isNull();
+        assertThat(response.getDiagnostics()).containsEntry("scopeDocumentCount", 2);
         org.mockito.Mockito.verify(documentRepository)
-                .findFirstByTenantIdAndStatusOrderByUploadedAtDesc("tenant-a", DocumentLifecycleStatus.READY);
+                .findByTenantIdAndStatusOrderByUploadedAtDesc("tenant-a", DocumentLifecycleStatus.READY);
+        org.mockito.Mockito.verify(versionRepository).findAllById(List.of(versionId, secondVersionId));
+        org.mockito.Mockito.verify(lexicalRetriever).searchCorpus(
+                eq("tenant-a"),
+                eq(List.of(versionId, secondVersionId)),
+                anyString(),
+                anyString(),
+                anyInt(),
+                anyList());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> filterCaptor = ArgumentCaptor.forClass((Class) Map.class);
+        org.mockito.Mockito.verify(vectorIndex).search(
+                eq("rag_chunks_doc_v1"), anyList(), anyInt(), filterCaptor.capture());
+        assertThat(filterCaptor.getValue())
+                .containsEntry("tenantId", "tenant-a")
+                .containsEntry("documentVersionId", List.of(versionId.toString(), secondVersionId.toString()));
     }
 
     @Test

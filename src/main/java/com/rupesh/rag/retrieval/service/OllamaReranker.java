@@ -3,6 +3,7 @@ package com.rupesh.rag.retrieval.service;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rupesh.rag.platform.config.EnterpriseRagProperties;
+import com.rupesh.rag.platform.service.ProviderCallExecutor;
 import com.rupesh.rag.retrieval.model.RetrievedChunk;
 import com.rupesh.rag.retrieval.spi.Reranker;
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.client.RestClient;
 
 @Service
@@ -21,6 +23,12 @@ public class OllamaReranker implements Reranker {
     private final EnterpriseRagProperties properties;
     private final RestClient.Builder restClientBuilder;
     private final ObjectMapper objectMapper;
+    private ProviderCallExecutor providerCallExecutor;
+
+    @Autowired
+    void setProviderCallExecutor(ProviderCallExecutor providerCallExecutor) {
+        this.providerCallExecutor = providerCallExecutor;
+    }
 
     @Override
     public String providerId() {
@@ -33,7 +41,9 @@ public class OllamaReranker implements Reranker {
             return List.of();
         }
         List<RetrievedChunk> working = new ArrayList<>(candidates.stream().limit(Math.max(limit * 2, limit)).toList());
-        Map<Integer, Double> llmScores = requestScores(query, working);
+        Map<Integer, Double> llmScores = providerCallExecutor == null
+                ? requestScores(query, working)
+                : providerCallExecutor.execute(providerId(), true, () -> requestScores(query, working));
         double blendWeight = clampBlendWeight(properties.getRetrieval().getRerankerBlendWeight());
 
         for (int index = 0; index < working.size(); index++) {
@@ -50,7 +60,7 @@ public class OllamaReranker implements Reranker {
     }
 
     protected Map<Integer, Double> requestScores(String query, List<RetrievedChunk> candidates) {
-        RestClient client = restClientBuilder.baseUrl(properties.getModels().getOllama().getBaseUrl()).build();
+        RestClient client = restClientBuilder.clone().baseUrl(properties.getModels().getOllama().getBaseUrl()).build();
         String prompt = buildPrompt(query, candidates);
         GenerateResponse response = client.post()
                 .uri("/api/generate")

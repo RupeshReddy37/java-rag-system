@@ -14,8 +14,9 @@ public class EnterprisePromptBuilder {
 
     public String build(String query, List<RetrievedChunk> chunks, List<ChatMessage> history) {
         StringBuilder context = new StringBuilder();
-        for (RetrievedChunk chunk : chunks) {
-            context.append("Source: ").append(chunk.getFileName()).append('\n');
+        for (int index = 0; index < chunks.size(); index++) {
+            RetrievedChunk chunk = chunks.get(index);
+            context.append("[S").append(index + 1).append("] Source: ").append(chunk.getFileName()).append('\n');
             context.append("Section: ").append(chunk.getSectionTitle()).append('\n');
             if (chunk.getSubsectionTitle() != null) {
                 context.append("Subsection: ").append(chunk.getSubsectionTitle()).append('\n');
@@ -36,6 +37,8 @@ public class EnterprisePromptBuilder {
         return """
                 You are an enterprise RAG assistant.
                 Answer only from the provided context.
+                Cite every factual claim with one or more source markers such as [S1].
+                Never invent or cite a source marker that is not present in the context.
                 If the answer is not grounded in context, say:
                 I do not know based on the provided documents.
 

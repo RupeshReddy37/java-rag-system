@@ -17,6 +17,8 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class PostgresLexicalRetriever implements LexicalRetriever {
 
+    private static final String EMPTY_ACCESS_TAG_SENTINEL = "__rag_no_access_tags__";
+
     private final NamedParameterJdbcTemplate jdbcTemplate;
 
     @Override
@@ -27,10 +29,25 @@ public class PostgresLexicalRetriever implements LexicalRetriever {
             String query,
             int limit,
             List<String> accessTags) {
+        return searchCorpus(tenantId, List.of(documentVersionId), languageCode, query, limit, accessTags);
+    }
+
+    @Override
+    public List<RetrievedChunk> searchCorpus(
+            String tenantId,
+            List<UUID> documentVersionIds,
+            String languageCode,
+            String query,
+            int limit,
+            List<String> accessTags) {
+        if (documentVersionIds == null || documentVersionIds.isEmpty()) {
+            return List.of();
+        }
         LexicalQueryProfile profile = queryProfile(languageCode);
         String sql = """
                 SELECT c.chunk_id,
                        c.document_id,
+                       c.document_version_id,
                        d.file_name,
                        m.chunk_index,
                        m.section_title,
@@ -43,21 +60,25 @@ public class PostgresLexicalRetriever implements LexicalRetriever {
                 FROM chunks c
                 JOIN chunk_metadata m ON m.chunk_id = c.chunk_id
                 JOIN documents d ON d.id = c.document_id
-                WHERE m.document_version_id = :documentVersionId
-                  AND (d.tenant_id = :tenantId OR :tenantId IS NULL)
+                WHERE m.document_version_id IN (:documentVersionIds)
+                  AND d.tenant_id = :tenantId
                   AND (
                       NOT EXISTS (
                           SELECT 1
-                          FROM jsonb_array_elements_text(coalesce(d.access_tags_json, '[]'::jsonb)) AS tag(value)
-                          WHERE tag.value <> :tenantId
+                          FROM document_access_tags tag
+                          WHERE tag.document_id = d.id
+                            AND tag.tenant_id = :tenantId
+                            AND tag.access_tag <> :tenantId
                       )
                       OR (
                           :accessTagsEmpty = FALSE
                           AND EXISTS (
                           SELECT 1
-                          FROM jsonb_array_elements_text(coalesce(d.access_tags_json, '[]'::jsonb)) AS tag(value)
-                          WHERE tag.value <> :tenantId
-                            AND tag.value IN (:accessTags)
+                          FROM document_access_tags tag
+                          WHERE tag.document_id = d.id
+                            AND tag.tenant_id = :tenantId
+                            AND tag.access_tag <> :tenantId
+                            AND tag.access_tag IN (:accessTags)
                           )
                       )
                   )
@@ -66,12 +87,14 @@ public class PostgresLexicalRetriever implements LexicalRetriever {
                 LIMIT :limit
                 """.formatted(profile.vectorExpression(), profile.tsQueryExpression(), profile.vectorExpression(), profile.tsQueryExpression());
 
+        boolean accessTagsEmpty = accessTags == null || accessTags.isEmpty();
+        List<String> queryAccessTags = accessTagsEmpty ? List.of(EMPTY_ACCESS_TAG_SENTINEL) : accessTags;
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("query", query)
-                .addValue("documentVersionId", documentVersionId)
+                .addValue("documentVersionIds", documentVersionIds)
                 .addValue("tenantId", tenantId)
-                .addValue("accessTags", accessTags == null ? List.of() : accessTags)
-                .addValue("accessTagsEmpty", accessTags == null || accessTags.isEmpty())
+                .addValue("accessTags", queryAccessTags)
+                .addValue("accessTagsEmpty", accessTagsEmpty)
                 .addValue("limit", limit);
 
         return jdbcTemplate.query(sql, params, new LexicalChunkMapper());
@@ -84,6 +107,7 @@ public class PostgresLexicalRetriever implements LexicalRetriever {
             return RetrievedChunk.builder()
                     .chunkId(UUID.fromString(rs.getString("chunk_id")))
                     .documentId(UUID.fromString(rs.getString("document_id")))
+                    .documentVersionId(UUID.fromString(rs.getString("document_version_id")))
                     .fileName(rs.getString("file_name"))
                     .chunkIndex(rs.getInt("chunk_index"))
                     .sectionTitle(rs.getString("section_title"))

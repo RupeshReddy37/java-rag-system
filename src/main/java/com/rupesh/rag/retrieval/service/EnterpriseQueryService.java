@@ -8,6 +8,8 @@ import com.rupesh.rag.conversation.service.ConversationLedgerService;
 import com.rupesh.rag.generation.spi.AnswerGenerator;
 import com.rupesh.rag.indexing.repository.ChunkRecordRepository;
 import com.rupesh.rag.indexing.repository.ChunkMetadataRecordRepository;
+import com.rupesh.rag.indexing.entity.ChunkMetadataRecord;
+import com.rupesh.rag.indexing.entity.ChunkRecord;
 import com.rupesh.rag.indexing.spi.VectorIndex;
 import com.rupesh.rag.indexing.service.EmbeddingProviderRegistry;
 import com.rupesh.rag.ingestion.entity.DocumentRecord;
@@ -27,7 +29,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StopWatch;
@@ -36,6 +45,8 @@ import org.springframework.util.StopWatch;
 @RequiredArgsConstructor
 public class EnterpriseQueryService {
 
+    private static final Pattern CITATION_MARKER = Pattern.compile("\\[S(\\d+)]");
+    private Executor retrievalExecutor = Runnable::run;
     private final DocumentRecordRepository documentRepository;
     private final DocumentVersionRecordRepository versionRepository;
     private final EmbeddingProviderRegistry embeddingProviderRegistry;
@@ -56,25 +67,41 @@ public class EnterpriseQueryService {
     private final AuditEventService auditEventService;
     private final PlatformMetricsRecorder metricsRecorder;
 
+    @Autowired
+    void setRetrievalExecutor(@Qualifier("retrievalExecutor") Executor retrievalExecutor) {
+        this.retrievalExecutor = retrievalExecutor;
+    }
+
     public QueryResponse query(QueryRequest request) {
+        return executeQuery(request, QueryStreamListener.NO_OP, false);
+    }
+
+    public QueryResponse queryStreaming(QueryRequest request, QueryStreamListener listener) {
+        return executeQuery(request, listener, true);
+    }
+
+    private QueryResponse executeQuery(QueryRequest request, QueryStreamListener listener, boolean streaming) {
         StopWatch queryTimer = new StopWatch();
         queryTimer.start();
-        DocumentRecord document = resolveDocument(request);
-        DocumentVersionRecord version = resolveVersion(document, request.getDocumentVersionId());
+        List<DocumentRecord> documents = resolveDocuments(request);
+        List<DocumentVersionRecord> versions = resolveVersions(documents, request.getDocumentVersionId());
+        DocumentRecord document = documents.getFirst();
+        DocumentVersionRecord version = versions.getFirst();
         String tenantId = request.getTenantId() == null || request.getTenantId().isBlank()
                 ? document.getTenantId()
                 : request.getTenantId();
-        if (!tenantId.equals(document.getTenantId())) {
-            throw new AccessDeniedException("Requested tenant does not own the target document");
+        if (documents.stream().anyMatch(candidate -> !tenantId.equals(candidate.getTenantId()))) {
+            throw new AccessDeniedException("Requested tenant does not own every target document");
         }
         List<String> aclTags = aclTags(tenantId, request.getAccessTags());
         List<ChatMessage> conversationHistory = List.of();
         String rewrittenQuery = null;
         String normalizedQuery = null;
         String retrievalQuery = null;
-        Map<String, Object> denseFilters = denseFilters(tenantId, version, aclTags);
+        Map<String, Object> denseFilters = denseFilters(tenantId, versions, aclTags);
         List<RetrievedChunk> dense = List.of();
         List<RetrievedChunk> lexical = List.of();
+        List<RetrievedChunk> merged = List.of();
         List<RetrievedChunk> finalChunks = List.of();
         EnterpriseContextBudgetService.TrimResult trimmed = new EnterpriseContextBudgetService.TrimResult(List.of(), 0);
         StopWatch embedTimer = new StopWatch();
@@ -97,42 +124,69 @@ public class EnterpriseQueryService {
             List<Float> queryEmbedding = embeddingProviderRegistry.defaultProvider().embed(retrievalQuery);
             embedTimer.stop();
 
+            String effectiveRetrievalQuery = retrievalQuery;
             denseSearchTimer.start();
-            dense = vectorIndex.search(
-                    version.getIndexAlias(),
-                    queryEmbedding,
-                    denseTopK,
-                    denseFilters);
-            denseSearchTimer.stop();
-
             lexicalSearchTimer.start();
-            lexical = lexicalRetriever.search(
-                    tenantId,
-                    version.getId(),
-                    version.getLanguageCode(),
-                    retrievalQuery,
-                    lexicalTopK,
-                    aclTags);
-            lexicalSearchTimer.stop();
+            CompletableFuture<List<RetrievedChunk>> denseFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return hydrateDenseResults(denseSearch(
+                            versions, queryEmbedding, denseTopK, tenantId, aclTags));
+                } finally {
+                    denseSearchTimer.stop();
+                }
+            }, retrievalExecutor);
+            CompletableFuture<List<RetrievedChunk>> lexicalFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return versions.size() == 1
+                            ? lexicalRetriever.search(
+                                    tenantId,
+                                    version.getId(),
+                                    version.getLanguageCode(),
+                                    effectiveRetrievalQuery,
+                                    lexicalTopK,
+                                    aclTags)
+                            : lexicalRetriever.searchCorpus(
+                                    tenantId,
+                                    versions.stream().map(DocumentVersionRecord::getId).toList(),
+                                    version.getLanguageCode(),
+                                    effectiveRetrievalQuery,
+                                    lexicalTopK,
+                                    aclTags);
+                } finally {
+                    lexicalSearchTimer.stop();
+                }
+            }, retrievalExecutor);
+            dense = join(denseFuture);
+            lexical = join(lexicalFuture);
 
-            List<RetrievedChunk> merged = merge(dense, lexical, properties.getRetrieval().getFinalTopK() * 2);
+            merged = merge(dense, lexical, properties.getRetrieval().getFinalTopK() * 2);
             Reranker reranker = rerankerRegistry.defaultReranker();
             rerankerProvider = reranker.providerId();
             rerankTimer.start();
             List<RetrievedChunk> reranked = reranker.rerank(retrievalQuery, merged, properties.getRetrieval().getFinalTopK());
             rerankTimer.stop();
-            List<RetrievedChunk> expandedChunks = neighborExpand(version.getId(), reranked);
+            List<RetrievedChunk> expandedChunks = neighborExpand(versions, reranked);
             trimmed = contextBudgetService.trimToBudget(expandedChunks);
             finalChunks = trimmed.chunks();
 
+            List<RetrievedChunk> groundedChunks = finalChunks;
+            List<SourceCitation> citations = java.util.stream.IntStream.range(0, groundedChunks.size())
+                    .mapToObj(index -> toCitation(groundedChunks.get(index), index + 1))
+                    .toList();
+            listener.onSources(citations);
+
             String prompt = promptBuilder.build(request.getQuery(), finalChunks, conversationHistory);
             generationTimer.start();
-            String answer = answerGenerator.generate(request.getQuery(), prompt, List.of());
+            String answer = streaming
+                    ? answerGenerator.generateStreaming(request.getQuery(), prompt, List.of(), listener::onAnswerDelta)
+                    : answerGenerator.generate(request.getQuery(), prompt, List.of());
             generationTimer.stop();
+            validateGroundedAnswer(answer, finalChunks.size());
             UUID conversationId = conversationLedgerService.append(request.getConversationId(), tenantId, request.getQuery(), answer);
             Map<String, Object> diagnostics = diagnostics(
                     dense,
                     lexical,
+                    merged,
                     conversationHistory,
                     rewrittenQuery,
                     normalizedQuery,
@@ -147,6 +201,8 @@ public class EnterpriseQueryService {
                     generationTimer,
                     version,
                     denseFilters);
+            diagnostics.put("scopeDocumentCount", documents.size());
+            diagnostics.put("scopeVersionIds", versions.stream().map(DocumentVersionRecord::getId).toList());
 
             Map<String, Object> auditPayload = new LinkedHashMap<>(diagnostics);
             auditPayload.put("conversationId", conversationId);
@@ -165,7 +221,6 @@ public class EnterpriseQueryService {
                     lexical.size(),
                     finalChunks.size());
 
-            List<SourceCitation> citations = finalChunks.stream().map(this::toCitation).toList();
             retrievalLogService.log(EnterpriseRetrievalLogService.QueryLogCommand.builder()
                     .tenantId(tenantId)
                     .documentId(document.getId())
@@ -199,8 +254,10 @@ public class EnterpriseQueryService {
                     .conversationId(conversationId)
                     .answer(answer)
                     .citations(citations)
-                    .activeVersionId(version.getId())
-                    .activeIndexVersion(version.getIndexAlias())
+                    .activeVersionId(versions.size() == 1 ? version.getId() : null)
+                    .activeIndexVersion(versions.stream().map(DocumentVersionRecord::getIndexAlias).distinct().count() == 1
+                            ? version.getIndexAlias()
+                            : null)
                     .diagnostics(diagnostics)
                     .build();
         } catch (Exception ex) {
@@ -208,6 +265,7 @@ public class EnterpriseQueryService {
             Map<String, Object> failureDiagnostics = diagnostics(
                     dense,
                     lexical,
+                    merged,
                     conversationHistory,
                     rewrittenQuery,
                     normalizedQuery,
@@ -271,6 +329,7 @@ public class EnterpriseQueryService {
     private Map<String, Object> diagnostics(
             List<RetrievedChunk> dense,
             List<RetrievedChunk> lexical,
+            List<RetrievedChunk> merged,
             List<ChatMessage> conversationHistory,
             String rewrittenQuery,
             String normalizedQuery,
@@ -288,6 +347,9 @@ public class EnterpriseQueryService {
         Map<String, Object> diagnostics = new LinkedHashMap<>();
         diagnostics.put("denseCandidateCount", dense.size());
         diagnostics.put("lexicalCandidateCount", lexical.size());
+        diagnostics.put("denseCandidateChunkIds", chunkIds(dense));
+        diagnostics.put("lexicalCandidateChunkIds", chunkIds(lexical));
+        diagnostics.put("hybridCandidateChunkIds", chunkIds(merged));
         diagnostics.put("conversationHistorySize", conversationHistory.size());
         diagnostics.put("rewrittenQuery", rewrittenQuery);
         diagnostics.put("normalizedQuery", normalizedQuery);
@@ -305,8 +367,23 @@ public class EnterpriseQueryService {
         return diagnostics;
     }
 
+    private List<UUID> chunkIds(List<RetrievedChunk> chunks) {
+        return chunks.stream().map(RetrievedChunk::getChunkId).filter(java.util.Objects::nonNull).toList();
+    }
+
     private long elapsed(StopWatch watch) {
         return watch.isRunning() ? 0L : watch.getTotalTimeMillis();
+    }
+
+    private static <T> T join(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException ex) {
+            if (ex.getCause() instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw ex;
+        }
     }
 
     private void stopIfRunning(StopWatch watch) {
@@ -315,39 +392,72 @@ public class EnterpriseQueryService {
         }
     }
 
-    private DocumentRecord resolveDocument(QueryRequest request) {
+    private List<DocumentRecord> resolveDocuments(QueryRequest request) {
         if (request.getDocumentId() != null) {
             DocumentRecord document = documentRepository.findById(request.getDocumentId())
                     .orElseThrow(() -> new ResourceNotFoundException("Document not found: " + request.getDocumentId()));
             validateDocumentReady(document);
-            return document;
+            return List.of(document);
+        }
+        if (request.getDocumentIds() != null && !request.getDocumentIds().isEmpty()) {
+            List<UUID> requestedIds = request.getDocumentIds().stream().distinct().toList();
+            List<DocumentRecord> documents = documentRepository.findAllById(requestedIds);
+            if (documents.size() != requestedIds.size()) {
+                throw new ResourceNotFoundException("One or more requested documents were not found");
+            }
+            documents.forEach(this::validateDocumentReady);
+            return documents;
         }
         if (request.getTenantId() != null && !request.getTenantId().isBlank()) {
-            DocumentRecord document = documentRepository.findFirstByTenantIdAndStatusOrderByUploadedAtDesc(
+            List<DocumentRecord> documents = documentRepository.findByTenantIdAndStatusOrderByUploadedAtDesc(
                             request.getTenantId(),
-                            com.rupesh.rag.ingestion.model.DocumentLifecycleStatus.READY)
-                    .orElseThrow(() -> new ResourceNotFoundException("No documents indexed for tenant " + request.getTenantId()));
-            validateDocumentReady(document);
-            return document;
+                            com.rupesh.rag.ingestion.model.DocumentLifecycleStatus.READY);
+            if (documents.isEmpty()) {
+                throw new ResourceNotFoundException("No documents indexed for tenant " + request.getTenantId());
+            }
+            documents.forEach(this::validateDocumentReady);
+            return documents;
         }
         DocumentRecord document = documentRepository.findFirstByStatusOrderByUploadedAtDesc(
                         com.rupesh.rag.ingestion.model.DocumentLifecycleStatus.READY)
                 .orElseThrow(() -> new ResourceNotFoundException("No documents indexed"));
         validateDocumentReady(document);
-        return document;
+        return List.of(document);
     }
 
-    private DocumentVersionRecord resolveVersion(DocumentRecord document, UUID requestedVersionId) {
-        UUID versionId = requestedVersionId != null ? requestedVersionId : document.getActiveVersionId();
-        DocumentVersionRecord version = versionRepository.findById(versionId)
-                .orElseThrow(() -> new ResourceNotFoundException("Document version missing for " + versionId));
-        if (!version.getDocumentId().equals(document.getId())) {
-            throw new IllegalArgumentException("Requested version does not belong to document " + document.getId());
+    private List<DocumentVersionRecord> resolveVersions(List<DocumentRecord> documents, UUID requestedVersionId) {
+        if (requestedVersionId != null && documents.size() != 1) {
+            throw new IllegalArgumentException("documentVersionId can only be used with one document");
         }
-        if (version.getStatus() != com.rupesh.rag.ingestion.model.DocumentVersionStatus.READY) {
-            throw new IllegalStateException("Document version is not ready for query: " + version.getId() + " status=" + version.getStatus());
+        List<UUID> versionIds = documents.stream()
+                .map(document -> requestedVersionId != null ? requestedVersionId : document.getActiveVersionId())
+                .toList();
+        Map<UUID, DocumentVersionRecord> versionsById = new LinkedHashMap<>();
+        if (versionIds.size() == 1) {
+            versionRepository.findById(versionIds.getFirst())
+                    .ifPresent(candidate -> versionsById.put(candidate.getId(), candidate));
+        } else {
+            versionRepository.findAllById(versionIds)
+                    .forEach(candidate -> versionsById.put(candidate.getId(), candidate));
         }
-        return version;
+        List<DocumentVersionRecord> versions = new ArrayList<>(versionIds.size());
+        for (int index = 0; index < documents.size(); index++) {
+            DocumentRecord document = documents.get(index);
+            UUID versionId = versionIds.get(index);
+            DocumentVersionRecord version = versionsById.get(versionId);
+            if (version == null) {
+                throw new ResourceNotFoundException("Document version missing for " + versionId);
+            }
+            if (!version.getDocumentId().equals(document.getId())) {
+                throw new IllegalArgumentException("Requested version does not belong to document " + document.getId());
+            }
+            if (version.getStatus() != com.rupesh.rag.ingestion.model.DocumentVersionStatus.READY) {
+                throw new IllegalStateException(
+                        "Document version is not ready for query: " + version.getId() + " status=" + version.getStatus());
+            }
+            versions.add(version);
+        }
+        return versions;
     }
 
     private void validateDocumentReady(DocumentRecord document) {
@@ -359,12 +469,40 @@ public class EnterpriseQueryService {
         }
     }
 
-    private Map<String, Object> denseFilters(String tenantId, DocumentVersionRecord version, List<String> aclTags) {
+    private Map<String, Object> denseFilters(
+            String tenantId,
+            List<DocumentVersionRecord> versions,
+            List<String> aclTags) {
         Map<String, Object> filters = new LinkedHashMap<>();
         filters.put("tenantId", tenantId);
-        filters.put("documentVersionId", version.getId().toString());
+        List<String> versionIds = versions.stream().map(version -> version.getId().toString()).toList();
+        filters.put("documentVersionId", versionIds.size() == 1 ? versionIds.getFirst() : versionIds);
+        filters.put("embeddingModel", embeddingProviderRegistry.defaultProvider().modelId());
         filters.put("aclTags", aclTags);
         return filters;
+    }
+
+    private List<RetrievedChunk> denseSearch(
+            List<DocumentVersionRecord> versions,
+            List<Float> queryEmbedding,
+            int limit,
+            String tenantId,
+            List<String> aclTags) {
+        Map<String, List<DocumentVersionRecord>> byCollection = versions.stream()
+                .collect(java.util.stream.Collectors.groupingBy(
+                        DocumentVersionRecord::getIndexAlias,
+                        LinkedHashMap::new,
+                        java.util.stream.Collectors.toList()));
+        return byCollection.entrySet().stream()
+                .flatMap(entry -> vectorIndex.search(
+                                entry.getKey(),
+                                queryEmbedding,
+                                limit,
+                                denseFilters(tenantId, entry.getValue(), aclTags))
+                        .stream())
+                .sorted((left, right) -> Double.compare(right.getVectorScore(), left.getVectorScore()))
+                .limit(limit)
+                .toList();
     }
 
     private List<String> aclTags(String tenantId, List<String> requestAccessTags) {
@@ -405,46 +543,162 @@ public class EnterpriseQueryService {
         }
     }
 
-    private List<RetrievedChunk> neighborExpand(UUID documentVersionId, List<RetrievedChunk> seeds) {
+    private List<RetrievedChunk> neighborExpand(
+            List<DocumentVersionRecord> scopeVersions,
+            List<RetrievedChunk> seeds) {
         if (!properties.getRetrieval().isEnableNeighborExpansion()) {
             return seeds;
         }
         Map<UUID, RetrievedChunk> expanded = new LinkedHashMap<>();
         seeds.forEach(chunk -> expanded.put(chunk.getChunkId(), chunk));
+        UUID singleVersionId = scopeVersions.size() == 1 ? scopeVersions.getFirst().getId() : null;
+        Map<String, RetrievedChunk> desiredNeighbors = new LinkedHashMap<>();
+        List<UUID> versionIds = new ArrayList<>();
+        List<Integer> chunkIndexes = new ArrayList<>();
         for (RetrievedChunk seed : seeds) {
-            if (seed.getChunkIndex() == null) {
+            UUID versionId = seed.getDocumentVersionId() == null ? singleVersionId : seed.getDocumentVersionId();
+            if (seed.getChunkIndex() == null || versionId == null) {
                 continue;
             }
-            chunkMetadataRepository.findByDocumentVersionIdAndChunkIndexBetween(documentVersionId, seed.getChunkIndex() - 1, seed.getChunkIndex() + 1)
-                    .forEach(meta -> expanded.computeIfAbsent(meta.getChunkId(), id -> RetrievedChunk.builder()
-                            .chunkId(meta.getChunkId())
-                            .documentId(meta.getDocumentId())
-                            .chunkIndex(meta.getChunkIndex())
-                            .sectionTitle(meta.getSectionTitle())
-                            .subsectionTitle(meta.getSubsectionTitle())
-                            .pageNumber(meta.getPageNumber())
-                            .fileName(seed.getFileName())
-                            .documentTitle(seed.getDocumentTitle())
-                            .content(chunkRecordRepository.findById(meta.getChunkId()).map(record -> record.getContent()).orElse(""))
-                            .vectorScore(seed.getVectorScore() * 0.95d)
-                            .rerankScore(seed.getRerankScore() * 0.95d)
-                            .neighborExpanded(true)
-                            .build()));
+            versionIds.add(versionId);
+            for (int index = Math.max(0, seed.getChunkIndex() - 1); index <= seed.getChunkIndex() + 1; index++) {
+                chunkIndexes.add(index);
+                desiredNeighbors.put(versionId + ":" + index, seed);
+            }
+        }
+        if (desiredNeighbors.isEmpty()) {
+            return seeds;
+        }
+        List<ChunkMetadataRecord> neighborMetadata = chunkMetadataRepository.findNeighbors(
+                versionIds.stream().distinct().toList(),
+                chunkIndexes.stream().distinct().toList());
+        Map<UUID, ChunkRecord> neighborContent = new LinkedHashMap<>();
+        chunkRecordRepository.findAllById(neighborMetadata.stream().map(ChunkMetadataRecord::getChunkId).toList())
+                .forEach(record -> neighborContent.put(record.getChunkId(), record));
+        for (ChunkMetadataRecord metadata : neighborMetadata) {
+            RetrievedChunk seed = desiredNeighbors.get(metadata.getDocumentVersionId() + ":" + metadata.getChunkIndex());
+            ChunkRecord content = neighborContent.get(metadata.getChunkId());
+            if (seed == null || content == null) {
+                continue;
+            }
+            expanded.computeIfAbsent(metadata.getChunkId(), id -> RetrievedChunk.builder()
+                    .chunkId(metadata.getChunkId())
+                    .documentId(metadata.getDocumentId())
+                    .documentVersionId(metadata.getDocumentVersionId())
+                    .chunkIndex(metadata.getChunkIndex())
+                    .sectionTitle(metadata.getSectionTitle())
+                    .subsectionTitle(metadata.getSubsectionTitle())
+                    .pageNumber(metadata.getPageNumber())
+                    .fileName(seed.getFileName())
+                    .documentTitle(seed.getDocumentTitle())
+                    .content(content.getContent())
+                    .vectorScore(seed.getVectorScore() * 0.95d)
+                    .rerankScore(seed.getRerankScore() * 0.95d)
+                    .neighborExpanded(true)
+                    .build());
         }
         return new ArrayList<>(new LinkedHashSet<>(expanded.values())).stream()
                 .limit(properties.getRetrieval().getFinalTopK())
                 .toList();
     }
 
-    private SourceCitation toCitation(RetrievedChunk chunk) {
+    private List<RetrievedChunk> hydrateDenseResults(List<RetrievedChunk> ranked) {
+        List<UUID> missingContentIds = ranked.stream()
+                .filter(chunk -> chunk.getContent() == null)
+                .map(RetrievedChunk::getChunkId)
+                .distinct()
+                .toList();
+        if (missingContentIds.isEmpty()) {
+            return ranked;
+        }
+
+        Map<UUID, ChunkRecord> contentById = new LinkedHashMap<>();
+        chunkRecordRepository.findAllById(missingContentIds)
+                .forEach(record -> contentById.put(record.getChunkId(), record));
+        Map<UUID, ChunkMetadataRecord> metadataByChunkId = new LinkedHashMap<>();
+        chunkMetadataRepository.findByChunkIdIn(missingContentIds)
+                .forEach(record -> metadataByChunkId.put(record.getChunkId(), record));
+
+        List<UUID> documentIds = metadataByChunkId.values().stream()
+                .map(ChunkMetadataRecord::getDocumentId)
+                .distinct()
+                .toList();
+        Map<UUID, DocumentRecord> documentsById = new LinkedHashMap<>();
+        documentRepository.findAllById(documentIds)
+                .forEach(record -> documentsById.put(record.getId(), record));
+
+        List<RetrievedChunk> hydrated = new ArrayList<>(ranked.size());
+        for (RetrievedChunk result : ranked) {
+            if (result.getContent() != null) {
+                hydrated.add(result);
+                continue;
+            }
+            ChunkRecord content = contentById.get(result.getChunkId());
+            ChunkMetadataRecord metadata = metadataByChunkId.get(result.getChunkId());
+            if (content == null || metadata == null) {
+                continue;
+            }
+            DocumentRecord document = documentsById.get(metadata.getDocumentId());
+            hydrated.add(RetrievedChunk.builder()
+                    .chunkId(result.getChunkId())
+                    .documentId(metadata.getDocumentId())
+                    .documentVersionId(metadata.getDocumentVersionId())
+                    .chunkIndex(metadata.getChunkIndex())
+                    .sectionTitle(metadata.getSectionTitle())
+                    .subsectionTitle(metadata.getSubsectionTitle())
+                    .pageNumber(metadata.getPageNumber())
+                    .fileName(document == null ? null : document.getFileName())
+                    .documentTitle(document == null ? null : document.getFileName())
+                    .content(content.getContent())
+                    .vectorScore(result.getVectorScore())
+                    .rerankScore(result.getRerankScore())
+                    .neighborExpanded(false)
+                    .build());
+        }
+        return hydrated;
+    }
+
+    private void validateGroundedAnswer(String answer, int sourceCount) {
+        if (!properties.getFeatures().isEnforceGroundedCitations()) {
+            return;
+        }
+        if (answer == null || answer.isBlank()) {
+            throw new IllegalStateException("Answer provider returned an empty answer");
+        }
+        if (answer.toLowerCase(java.util.Locale.ROOT).contains("i do not know based on the provided documents")) {
+            return;
+        }
+        Matcher matcher = CITATION_MARKER.matcher(answer);
+        boolean found = false;
+        while (matcher.find()) {
+            found = true;
+            int source = Integer.parseInt(matcher.group(1));
+            if (source < 1 || source > sourceCount) {
+                throw new IllegalStateException("Answer referenced an unknown citation marker [S" + source + "]");
+            }
+        }
+        if (!found) {
+            throw new IllegalStateException("Grounded answer must include at least one citation marker");
+        }
+    }
+
+    private SourceCitation toCitation(RetrievedChunk chunk, int citationNumber) {
         return SourceCitation.builder()
+                .citationId("S" + citationNumber)
                 .documentId(chunk.getDocumentId())
                 .chunkId(chunk.getChunkId())
                 .sectionTitle(chunk.getSectionTitle())
                 .subsectionTitle(chunk.getSubsectionTitle())
                 .pageNumber(chunk.getPageNumber())
                 .fileName(chunk.getFileName())
-                .contentPreview(chunk.getContent())
+                .contentPreview(preview(chunk.getContent(), 500))
                 .build();
+    }
+
+    private static String preview(String content, int maxLength) {
+        if (content == null || content.length() <= maxLength) {
+            return content;
+        }
+        return content.substring(0, maxLength);
     }
 }
