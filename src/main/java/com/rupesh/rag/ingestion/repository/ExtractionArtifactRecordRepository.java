@@ -9,5 +9,9 @@ public interface ExtractionArtifactRecordRepository extends JpaRepository<Extrac
 
     List<ExtractionArtifactRecord> findByDocumentVersionIdOrderByCreatedAtAsc(UUID documentVersionId);
 
+    List<ExtractionArtifactRecord> findByTenantIdAndDocumentVersionIdOrderByCreatedAtAsc(
+            String tenantId,
+            UUID documentVersionId);
+
     void deleteByDocumentVersionId(UUID documentVersionId);
 }

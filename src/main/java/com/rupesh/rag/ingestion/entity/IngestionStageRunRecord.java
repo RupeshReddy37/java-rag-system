@@ -10,6 +10,8 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
@@ -19,7 +21,11 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 @Entity
-@Table(name = "ingestion_stage_runs")
+@Table(
+        name = "ingestion_stage_runs",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uq_stage_runs_execution_stage",
+                columnNames = {"ingestion_job_id", "execution_epoch", "stage"}))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -33,6 +39,12 @@ public class IngestionStageRunRecord {
 
     @Column(nullable = false)
     private UUID ingestionJobId;
+
+    @Column(insertable = false, updatable = false, length = 128)
+    private String tenantId;
+
+    @Column(insertable = false, updatable = false, nullable = false)
+    private Long executionEpoch;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 32)
@@ -50,4 +62,10 @@ public class IngestionStageRunRecord {
     private OffsetDateTime startedAt;
 
     private OffsetDateTime completedAt;
+
+    @Version
+    @Column(nullable = false)
+    private Long rowVersion;
+
+    private OffsetDateTime retentionUntil;
 }

@@ -32,6 +32,9 @@ public class ExtractionArtifactRecord {
     @Column(nullable = false)
     private UUID documentId;
 
+    @Column(insertable = false, updatable = false, length = 128)
+    private String tenantId;
+
     @Column(nullable = false)
     private UUID documentVersionId;
 
@@ -46,4 +49,8 @@ public class ExtractionArtifactRecord {
     private String metadataJson;
 
     private OffsetDateTime createdAt;
+
+    private OffsetDateTime expiresAt;
+
+    private OffsetDateTime deletedAt;
 }

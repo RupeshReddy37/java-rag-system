@@ -8,4 +8,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface IngestionStageRunRecordRepository extends JpaRepository<IngestionStageRunRecord, UUID> {
 
     List<IngestionStageRunRecord> findByIngestionJobIdOrderByStartedAtAsc(UUID ingestionJobId);
+
+    List<IngestionStageRunRecord> findByTenantIdAndIngestionJobIdOrderByStartedAtAsc(
+            String tenantId,
+            UUID ingestionJobId);
 }

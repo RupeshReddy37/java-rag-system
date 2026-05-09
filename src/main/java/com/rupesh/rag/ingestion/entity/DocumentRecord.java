@@ -10,6 +10,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
@@ -41,7 +42,7 @@ public class DocumentRecord {
     @Column(nullable = false)
     private String fileName;
 
-    @Column(nullable = false, length = 128)
+    @Column(name = "sha256_hash", nullable = false, length = 128)
     private String sha256Hash;
 
     @Column(nullable = false)
@@ -65,6 +66,21 @@ public class DocumentRecord {
     private OffsetDateTime uploadedAt;
 
     private OffsetDateTime processedAt;
+
+    @Version
+    @Column(nullable = false)
+    private Long rowVersion;
+
+    private OffsetDateTime retentionUntil;
+
+    private OffsetDateTime deletionRequestedAt;
+
+    @Column(length = 256)
+    private String purgeLeaseOwner;
+
+    private OffsetDateTime purgeLeaseExpiresAt;
+
+    private OffsetDateTime deletedAt;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")

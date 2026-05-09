@@ -5,5 +5,6 @@ public enum IngestionJobStatus {
     RUNNING,
     COMPLETED,
     FAILED,
+    CANCELLED,
     RETRYING
 }

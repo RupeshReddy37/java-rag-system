@@ -9,6 +9,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
@@ -32,6 +33,9 @@ public class IngestionJobRecord {
 
     @Column(nullable = false)
     private UUID documentId;
+
+    @Column(insertable = false, updatable = false, length = 128)
+    private String tenantId;
 
     @Column(nullable = false)
     private UUID documentVersionId;
@@ -59,4 +63,26 @@ public class IngestionJobRecord {
     private OffsetDateTime completedAt;
 
     private OffsetDateTime nextAttemptAt;
+
+    @Version
+    @Column(nullable = false)
+    private Long rowVersion;
+
+    @Column(length = 256)
+    private String leaseOwner;
+
+    private OffsetDateTime leaseExpiresAt;
+
+    private OffsetDateTime heartbeatAt;
+
+    @Builder.Default
+    @Column(nullable = false)
+    private Long executionEpoch = 0L;
+
+    @Column(length = 128)
+    private String failureCode;
+
+    private OffsetDateTime retentionUntil;
+
+    private OffsetDateTime deletedAt;
 }
