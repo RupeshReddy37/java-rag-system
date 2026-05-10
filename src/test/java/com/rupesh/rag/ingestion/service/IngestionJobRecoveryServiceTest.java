@@ -62,6 +62,9 @@ class IngestionJobRecoveryServiceTest {
                 .attemptCount(1)
                 .progressPercent(60)
                 .startedAt(OffsetDateTime.now().minusMinutes(10))
+                .leaseOwner("dead-worker")
+                .leaseExpiresAt(OffsetDateTime.now().minusMinutes(1))
+                .heartbeatAt(OffsetDateTime.now().minusMinutes(2))
                 .build();
         DocumentRecord document = DocumentRecord.builder()
                 .id(documentId)
@@ -80,7 +83,7 @@ class IngestionJobRecoveryServiceTest {
                 .status(DocumentVersionStatus.READY)
                 .build();
 
-        when(jobRepository.findTop20ByStatusAndStartedAtBeforeOrderByStartedAtAsc(any(), any()))
+        when(jobRepository.findExpiredRunningJobs(any(), any(), any(), any()))
                 .thenReturn(List.of(job));
         when(documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(versionRepository.findById(versionId)).thenReturn(Optional.of(buildingVersion));
@@ -92,6 +95,9 @@ class IngestionJobRecoveryServiceTest {
         assertThat(job.getStatus()).isEqualTo(IngestionJobStatus.RETRYING);
         assertThat(job.getNextAttemptAt()).isNotNull();
         assertThat(job.getFailureReason()).contains("Recovered stale ingestion job");
+        assertThat(job.getLeaseOwner()).isNull();
+        assertThat(job.getLeaseExpiresAt()).isNull();
+        assertThat(job.getHeartbeatAt()).isNull();
         assertThat(buildingVersion.getStatus()).isEqualTo(DocumentVersionStatus.PENDING);
         assertThat(document.getStatus()).isEqualTo(DocumentLifecycleStatus.READY);
 
@@ -131,6 +137,9 @@ class IngestionJobRecoveryServiceTest {
                 .attemptCount(2)
                 .progressPercent(80)
                 .startedAt(OffsetDateTime.now().minusMinutes(10))
+                .leaseOwner("dead-worker")
+                .leaseExpiresAt(OffsetDateTime.now().minusMinutes(1))
+                .heartbeatAt(OffsetDateTime.now().minusMinutes(2))
                 .build();
         DocumentRecord document = DocumentRecord.builder()
                 .id(documentId)
@@ -143,7 +152,7 @@ class IngestionJobRecoveryServiceTest {
                 .status(DocumentVersionStatus.PROCESSING)
                 .build();
 
-        when(jobRepository.findTop20ByStatusAndStartedAtBeforeOrderByStartedAtAsc(any(), any()))
+        when(jobRepository.findExpiredRunningJobs(any(), any(), any(), any()))
                 .thenReturn(List.of(job));
         when(documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(versionRepository.findById(versionId)).thenReturn(Optional.of(buildingVersion));
@@ -154,6 +163,9 @@ class IngestionJobRecoveryServiceTest {
         assertThat(job.getStatus()).isEqualTo(IngestionJobStatus.FAILED);
         assertThat(job.getCompletedAt()).isNotNull();
         assertThat(job.getNextAttemptAt()).isNull();
+        assertThat(job.getLeaseOwner()).isNull();
+        assertThat(job.getLeaseExpiresAt()).isNull();
+        assertThat(job.getHeartbeatAt()).isNull();
         assertThat(buildingVersion.getStatus()).isEqualTo(DocumentVersionStatus.FAILED);
         assertThat(document.getStatus()).isEqualTo(DocumentLifecycleStatus.FAILED);
 

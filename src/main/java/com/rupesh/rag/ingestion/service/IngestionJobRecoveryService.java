@@ -16,6 +16,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,9 +35,11 @@ public class IngestionJobRecoveryService {
     public int recoverStaleRunningJobs() {
         OffsetDateTime now = OffsetDateTime.now();
         OffsetDateTime cutoff = now.minusSeconds(Math.max(1, properties.getIngestion().getRunningTimeoutSeconds()));
-        List<IngestionJobRecord> staleJobs = jobRepository.findTop20ByStatusAndStartedAtBeforeOrderByStartedAtAsc(
+        List<IngestionJobRecord> staleJobs = jobRepository.findExpiredRunningJobs(
                 IngestionJobStatus.RUNNING,
-                cutoff);
+                now,
+                cutoff,
+                PageRequest.of(0, 20));
         staleJobs.forEach(job -> recover(job, now, cutoff));
         return staleJobs.size();
     }
@@ -54,6 +57,7 @@ public class IngestionJobRecoveryService {
             job.setCompletedAt(now);
             job.setNextAttemptAt(null);
             job.setFailureReason(reason);
+            releaseLease(job);
             version.setStatus(DocumentVersionStatus.FAILED);
             document.setStatus(servingVersion == null ? DocumentLifecycleStatus.FAILED : DocumentLifecycleStatus.READY);
             metricsRecorder.recordIngestionJob(job.getJobType(), job.getStatus().name(), job.getAttemptCount());
@@ -76,6 +80,7 @@ public class IngestionJobRecoveryService {
         job.setCompletedAt(null);
         job.setNextAttemptAt(now);
         job.setFailureReason(reason);
+        releaseLease(job);
         version.setStatus(DocumentVersionStatus.PENDING);
         document.setStatus(servingVersion == null ? DocumentLifecycleStatus.PROCESSING : DocumentLifecycleStatus.READY);
         metricsRecorder.recordIngestionJob(job.getJobType(), job.getStatus().name(), job.getAttemptCount());
@@ -91,6 +96,12 @@ public class IngestionJobRecoveryService {
                         "recoveredAt", stringify(now),
                         "nextAttemptAt", stringify(job.getNextAttemptAt()),
                         "reason", reason));
+    }
+
+    private void releaseLease(IngestionJobRecord job) {
+        job.setLeaseOwner(null);
+        job.setLeaseExpiresAt(null);
+        job.setHeartbeatAt(null);
     }
 
     private DocumentVersionRecord servingVersion(DocumentRecord document, DocumentVersionRecord buildingVersion) {

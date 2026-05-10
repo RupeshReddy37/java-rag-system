@@ -1,14 +1,13 @@
 package com.rupesh.rag.ingestion.service;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.rupesh.rag.ingestion.entity.IngestionJobRecord;
-import com.rupesh.rag.ingestion.model.IngestionJobStatus;
 import com.rupesh.rag.ingestion.repository.IngestionJobRecordRepository;
-import java.time.OffsetDateTime;
+import com.rupesh.rag.platform.config.EnterpriseRagProperties;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -21,22 +20,22 @@ class IngestionJobSchedulerTest {
         IngestionJobRecordRepository jobRepository = org.mockito.Mockito.mock(IngestionJobRecordRepository.class);
         IngestionJobRecoveryService recoveryService = org.mockito.Mockito.mock(IngestionJobRecoveryService.class);
         IngestionPipelineOrchestrator orchestrator = org.mockito.Mockito.mock(IngestionPipelineOrchestrator.class);
-        IngestionJobScheduler scheduler = new IngestionJobScheduler(jobRepository, recoveryService, orchestrator);
+        EnterpriseRagProperties properties = new EnterpriseRagProperties();
+        properties.getIngestion().setWorkerId("worker-test");
+        properties.getIngestion().setLeaseDurationSeconds(120);
+        properties.getIngestion().setDispatchBatchSize(10);
+        IngestionJobScheduler scheduler = new IngestionJobScheduler(jobRepository, recoveryService, orchestrator, properties);
 
-        IngestionJobRecord queuedJob = IngestionJobRecord.builder()
-                .id(UUID.randomUUID())
-                .status(IngestionJobStatus.QUEUED)
-                .nextAttemptAt(OffsetDateTime.now().minusSeconds(1))
-                .build();
-        when(jobRepository.findTop20ByStatusInAndNextAttemptAtLessThanEqualOrderByCreatedAtAsc(any(), any()))
-                .thenReturn(List.of(queuedJob));
+        UUID queuedJobId = UUID.randomUUID();
+        when(jobRepository.claimNextJobs(eq("worker-test"), any(), any(), eq(10)))
+                .thenReturn(List.of(queuedJobId));
 
         scheduler.dispatchEligibleJobs();
 
         InOrder inOrder = inOrder(recoveryService, jobRepository, orchestrator);
         inOrder.verify(recoveryService).recoverStaleRunningJobs();
-        inOrder.verify(jobRepository).findTop20ByStatusInAndNextAttemptAtLessThanEqualOrderByCreatedAtAsc(any(), any());
-        inOrder.verify(orchestrator).submit(queuedJob.getId());
+        inOrder.verify(jobRepository).claimNextJobs(eq("worker-test"), any(), any(), eq(10));
+        inOrder.verify(orchestrator).submitClaimed(queuedJobId);
         verify(recoveryService).recoverStaleRunningJobs();
     }
 }
