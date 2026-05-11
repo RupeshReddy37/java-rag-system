@@ -1,6 +1,7 @@
 package com.rupesh.rag.ingestion.service;
 
 import com.rupesh.rag.common.exception.ResourceNotFoundException;
+import com.rupesh.rag.common.exception.ResourceConflictException;
 import com.rupesh.rag.common.exception.QuotaExceededException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rupesh.rag.api.document.dto.DocumentAcceptedResponse;
@@ -17,6 +18,7 @@ import com.rupesh.rag.ingestion.repository.DocumentVersionRecordRepository;
 import com.rupesh.rag.ingestion.repository.IngestionJobRecordRepository;
 import com.rupesh.rag.platform.config.EnterpriseRagProperties;
 import com.rupesh.rag.platform.service.AuditEventService;
+import com.rupesh.rag.platform.repository.TenantUsageRecordRepository;
 import com.rupesh.rag.storage.spi.DocumentStorage;
 import java.io.IOException;
 import java.time.OffsetDateTime;
@@ -26,15 +28,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DocumentCommandService {
 
     private final DocumentRecordRepository documentRepository;
@@ -47,8 +52,9 @@ public class DocumentCommandService {
     private final EnterpriseRagProperties properties;
     private final ObjectMapper objectMapper;
     private final AuditEventService auditEventService;
+    private final TenantUsageRecordRepository tenantUsageRepository;
+    private final TransactionTemplate transactionTemplate;
 
-    @Transactional
     public DocumentAcceptedResponse upload(
             MultipartFile file,
             String tenantId,
@@ -76,9 +82,52 @@ public class DocumentCommandService {
         }
 
         List<String> resolvedAccessTags = parseAccessTags(resolvedTenant, accessTags);
-        enforceTenantLimits(resolvedTenant, file.getSize(), resolvedAccessTags.size());
         Map<String, Object> sourceMetadata = parseMetadata(sourceUri, metadataJson);
-        DocumentStorage.StoredDocument storedDocument = documentStorage.store(resolvedTenant, file);
+        reserveTenantCapacity(resolvedTenant, file.getSize(), resolvedAccessTags.size());
+        DocumentStorage.StoredDocument storedDocument;
+        try {
+            storedDocument = documentStorage.store(resolvedTenant, file);
+        } catch (IOException ex) {
+            releaseReservationAfterFailure(resolvedTenant, file.getSize(), ex);
+            throw ex;
+        } catch (RuntimeException ex) {
+            releaseReservationAfterFailure(resolvedTenant, file.getSize(), ex);
+            throw ex;
+        }
+
+        try {
+            DocumentAcceptedResponse response = transactionTemplate.execute(status -> persistUpload(
+                    file,
+                    resolvedTenant,
+                    sourceUri,
+                    resolvedAccessTags,
+                    sourceMetadata,
+                    sha256Hash,
+                    storedDocument));
+            if (response == null) {
+                throw new IllegalStateException("Upload transaction completed without a response");
+            }
+            return response;
+        } catch (RuntimeException ex) {
+            try {
+                documentStorage.delete(storedDocument.storagePath());
+            } catch (RuntimeException cleanupFailure) {
+                ex.addSuppressed(cleanupFailure);
+                log.error("Failed to remove stored object after upload persistence failure", cleanupFailure);
+            }
+            releaseReservationAfterFailure(resolvedTenant, file.getSize(), ex);
+            throw ex;
+        }
+    }
+
+    private DocumentAcceptedResponse persistUpload(
+            MultipartFile file,
+            String resolvedTenant,
+            String sourceUri,
+            List<String> resolvedAccessTags,
+            Map<String, Object> sourceMetadata,
+            String sha256Hash,
+            DocumentStorage.StoredDocument storedDocument) {
         DocumentRecord document = documentRepository.save(DocumentRecord.builder()
                 .tenantId(resolvedTenant)
                 .fileName(file.getOriginalFilename())
@@ -99,7 +148,7 @@ public class DocumentCommandService {
                 .status(DocumentVersionStatus.PENDING)
                 .parserVersion("pending")
                 .embeddingModel(currentEmbeddingModel())
-                .indexAlias(indexAliasFor(document.getId(), 1))
+                .indexAlias(indexCollection())
                 .createdAt(OffsetDateTime.now())
                 .metadataJson(writeJson(sourceMetadata))
                 .build());
@@ -119,6 +168,8 @@ public class DocumentCommandService {
                 .nextAttemptAt(OffsetDateTime.now())
                 .build());
 
+        releaseTenantReservation(resolvedTenant, file.getSize());
+
         auditEventService.record(
                 "DOCUMENT_UPLOADED",
                 resolvedTenant,
@@ -131,11 +182,16 @@ public class DocumentCommandService {
 
     @Transactional
     public DocumentAcceptedResponse reindex(UUID documentId, String tenantId) {
-        DocumentRecord document = documentRepository.findById(documentId)
+        DocumentRecord document = documentRepository.findByIdForUpdate(documentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Document not found: " + documentId));
         String resolvedTenant = tenantResolutionService.resolve(tenantId);
         if (!document.getTenantId().equals(resolvedTenant)) {
             throw new AccessDeniedException("Requested tenant does not own the target document");
+        }
+        if (jobRepository.existsByDocumentIdAndStatusIn(
+                documentId,
+                List.of(IngestionJobStatus.QUEUED, IngestionJobStatus.RUNNING, IngestionJobStatus.RETRYING))) {
+            throw new ResourceConflictException("An ingestion or reindex operation is already active for this document");
         }
 
         int nextVersion = document.getActiveVersion() + 1;
@@ -145,7 +201,7 @@ public class DocumentCommandService {
                 .status(DocumentVersionStatus.PENDING)
                 .parserVersion("pending")
                 .embeddingModel(currentEmbeddingModel())
-                .indexAlias(indexAliasFor(documentId, nextVersion))
+                .indexAlias(indexCollection())
                 .createdAt(OffsetDateTime.now())
                 .metadataJson(writeJson(reindexMetadata(document, resolvedTenant)))
                 .build());
@@ -173,6 +229,14 @@ public class DocumentCommandService {
 
     static String indexAliasFor(UUID documentId, int versionNumber) {
         return "rag_chunks_" + documentId.toString().replace("-", "") + "_v" + versionNumber;
+    }
+
+    private String indexCollection() {
+        String collection = properties.getQdrant().getCollectionName();
+        if (collection == null || collection.isBlank()) {
+            throw new IllegalStateException("enterprise.rag.qdrant.collection-name must be configured");
+        }
+        return collection.trim();
     }
 
     private DocumentAcceptedResponse accepted(DocumentRecord document, DocumentVersionRecord version, IngestionJobRecord job) {
@@ -246,7 +310,7 @@ public class DocumentCommandService {
         return List.copyOf(tags);
     }
 
-    private void enforceTenantLimits(String tenantId, long incomingFileSize, int accessTagCount) {
+    private void reserveTenantCapacity(String tenantId, long incomingFileSize, int accessTagCount) {
         EnterpriseRagProperties.Limits limits = properties.getTenants().getDefaultLimits();
 
         if (accessTagCount > limits.getMaxAccessTagsPerDocument()) {
@@ -255,19 +319,38 @@ public class DocumentCommandService {
                             .formatted(tenantId, limits.getMaxAccessTagsPerDocument()));
         }
 
-        long existingDocumentCount = documentRepository.countByTenantId(tenantId);
-        if (existingDocumentCount >= limits.getMaxDocuments()) {
+        long bytes = Math.max(incomingFileSize, 0L);
+        OffsetDateTime now = OffsetDateTime.now();
+        tenantUsageRepository.initialize(tenantId, now);
+        int reserved = tenantUsageRepository.tryReserve(
+                tenantId,
+                bytes,
+                limits.getMaxDocuments(),
+                limits.getMaxTotalBytes(),
+                now);
+        if (reserved == 0) {
             throw new QuotaExceededException(
-                    "Document quota exceeded for tenant %s: maximum %d documents"
-                            .formatted(tenantId, limits.getMaxDocuments()));
+                    "Document or storage quota exceeded for tenant %s"
+                            .formatted(tenantId));
         }
+    }
 
-        long existingBytes = documentRepository.sumFileSizeByTenantId(tenantId);
-        long projectedBytes = existingBytes + Math.max(incomingFileSize, 0L);
-        if (projectedBytes > limits.getMaxTotalBytes()) {
-            throw new QuotaExceededException(
-                    "Storage quota exceeded for tenant %s: projected usage %d bytes exceeds limit %d bytes"
-                            .formatted(tenantId, projectedBytes, limits.getMaxTotalBytes()));
+    private void releaseTenantReservation(String tenantId, long incomingFileSize) {
+        int released = tenantUsageRepository.releaseReservation(
+                tenantId,
+                Math.max(incomingFileSize, 0L),
+                OffsetDateTime.now());
+        if (released != 1) {
+            throw new IllegalStateException("Tenant capacity reservation was lost before upload completion");
+        }
+    }
+
+    private void releaseReservationAfterFailure(String tenantId, long bytes, Exception originalFailure) {
+        try {
+            releaseTenantReservation(tenantId, bytes);
+        } catch (RuntimeException releaseFailure) {
+            originalFailure.addSuppressed(releaseFailure);
+            log.error("Failed to release tenant quota reservation", releaseFailure);
         }
     }
 
@@ -282,6 +365,9 @@ public class DocumentCommandService {
     }
 
     private void dispatchAfterCommit(UUID jobId) {
+        if (!properties.getRuntime().executesIngestion()) {
+            return;
+        }
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             ingestionPipelineOrchestrator.submit(jobId);
             return;

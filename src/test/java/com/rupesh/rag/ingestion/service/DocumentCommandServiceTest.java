@@ -3,6 +3,7 @@ package com.rupesh.rag.ingestion.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
@@ -25,6 +26,7 @@ import com.rupesh.rag.indexing.service.EmbeddingProviderRegistry;
 import com.rupesh.rag.indexing.spi.EmbeddingProvider;
 import com.rupesh.rag.platform.config.EnterpriseRagProperties;
 import com.rupesh.rag.platform.service.AuditEventService;
+import com.rupesh.rag.platform.repository.TenantUsageRecordRepository;
 import com.rupesh.rag.storage.spi.DocumentStorage;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
@@ -34,6 +36,11 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class DocumentCommandServiceTest {
 
@@ -69,7 +76,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -167,7 +176,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         UUID documentId = UUID.randomUUID();
         UUID activeVersionId = UUID.randomUUID();
@@ -188,7 +199,7 @@ class DocumentCommandServiceTest {
                 .build();
         EmbeddingProvider embeddingProvider = embeddingProvider("provider-embed-v2");
 
-        when(documentRepository.findById(documentId)).thenReturn(java.util.Optional.of(document));
+        when(documentRepository.findByIdForUpdate(documentId)).thenReturn(java.util.Optional.of(document));
         when(tenantResolutionService.resolve("tenant-a")).thenReturn("tenant-a");
         when(embeddingProviderRegistry.defaultProvider()).thenReturn(embeddingProvider);
         when(versionRepository.save(any(DocumentVersionRecord.class))).thenAnswer(invocation -> {
@@ -233,7 +244,7 @@ class DocumentCommandServiceTest {
         EmbeddingProviderRegistry embeddingProviderRegistry = mock(EmbeddingProviderRegistry.class);
         TenantResolutionService tenantResolutionService = mock(TenantResolutionService.class);
         EnterpriseRagProperties properties = new EnterpriseRagProperties();
-        properties.getTenants().getDefaultLimits().setMaxDocuments(1);
+        properties.getTenants().getDefaultLimits().setMaxDocuments(0);
         ObjectMapper objectMapper = new ObjectMapper();
         AuditEventService auditEventService = mock(AuditEventService.class);
 
@@ -247,7 +258,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -261,7 +274,7 @@ class DocumentCommandServiceTest {
 
         assertThatThrownBy(() -> service.upload(file, "tenant-a", null, null, null))
                 .isInstanceOf(QuotaExceededException.class)
-                .hasMessageContaining("maximum 1 documents");
+                .hasMessageContaining("Document or storage quota exceeded");
 
         verify(documentStorage, never()).store(anyString(), any());
     }
@@ -290,7 +303,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -305,7 +320,7 @@ class DocumentCommandServiceTest {
 
         assertThatThrownBy(() -> service.upload(file, "tenant-a", null, null, null))
                 .isInstanceOf(QuotaExceededException.class)
-                .hasMessageContaining("Storage quota exceeded");
+                .hasMessageContaining("Document or storage quota exceeded");
 
         verify(documentStorage, never()).store(anyString(), any());
     }
@@ -334,7 +349,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -375,7 +392,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -415,6 +434,7 @@ class DocumentCommandServiceTest {
         when(tenantResolutionService.resolve("tenant-a")).thenReturn("tenant-a");
         when(documentRepository.findByTenantIdAndSha256Hash(anyString(), anyString())).thenReturn(java.util.Optional.of(existing));
         when(documentRepository.findById(documentId)).thenReturn(java.util.Optional.of(existing));
+        when(documentRepository.findByIdForUpdate(documentId)).thenReturn(java.util.Optional.of(existing));
         when(versionRepository.findById(failedVersionId)).thenReturn(java.util.Optional.of(failedVersion));
         when(jobRepository.findFirstByDocumentIdOrderByCreatedAtDesc(documentId)).thenReturn(java.util.Optional.of(
                 IngestionJobRecord.builder()
@@ -474,7 +494,9 @@ class DocumentCommandServiceTest {
                 tenantResolutionService,
                 properties,
                 objectMapper,
-                auditEventService);
+                auditEventService,
+                quotaRepository(),
+                transactionTemplate());
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
@@ -555,5 +577,35 @@ class DocumentCommandServiceTest {
                 return texts.stream().map(text -> List.of(0.1f, 0.2f)).toList();
             }
         };
+    }
+
+    private static TenantUsageRecordRepository quotaRepository() {
+        TenantUsageRecordRepository repository = mock(TenantUsageRecordRepository.class);
+        when(repository.tryReserve(anyString(), anyLong(), anyLong(), anyLong(), any()))
+                .thenAnswer(invocation -> {
+                    long bytes = invocation.getArgument(1);
+                    long maxDocuments = invocation.getArgument(2);
+                    long maxStorageBytes = invocation.getArgument(3);
+                    return maxDocuments > 0 && bytes <= maxStorageBytes ? 1 : 0;
+                });
+        when(repository.releaseReservation(anyString(), anyLong(), any())).thenReturn(1);
+        return repository;
+    }
+
+    private static TransactionTemplate transactionTemplate() {
+        return new TransactionTemplate(new PlatformTransactionManager() {
+            @Override
+            public TransactionStatus getTransaction(TransactionDefinition definition) {
+                return new SimpleTransactionStatus();
+            }
+
+            @Override
+            public void commit(TransactionStatus status) {
+            }
+
+            @Override
+            public void rollback(TransactionStatus status) {
+            }
+        });
     }
 }
