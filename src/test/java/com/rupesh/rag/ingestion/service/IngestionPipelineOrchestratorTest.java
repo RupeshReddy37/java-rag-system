@@ -75,7 +75,7 @@ class IngestionPipelineOrchestratorTest {
         DocumentRecord document = fixture.document(documentId, versionId);
         DocumentVersionRecord version = fixture.version(versionId, documentId);
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -110,7 +110,7 @@ class IngestionPipelineOrchestratorTest {
         DocumentRecord document = fixture.document(documentId, versionId);
         DocumentVersionRecord version = fixture.version(versionId, documentId);
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -154,7 +154,7 @@ class IngestionPipelineOrchestratorTest {
                 .metadata(Map.of("parserId", "pdf-parser-v1"))
                 .build();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -179,7 +179,7 @@ class IngestionPipelineOrchestratorTest {
     void processReturnsImmediatelyWhenJobCannotBeClaimed() {
         Fixture fixture = new Fixture();
         UUID jobId = UUID.randomUUID();
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(0);
+        when(fixture.ingestionLeaseService.claim(jobId)).thenReturn(false);
 
         fixture.orchestrator.process(jobId);
 
@@ -217,7 +217,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -279,7 +279,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -341,7 +341,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(newVersionId)).thenReturn(Optional.of(newVersion));
@@ -399,7 +399,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(newVersionId)).thenReturn(Optional.of(newVersion));
@@ -438,7 +438,7 @@ class IngestionPipelineOrchestratorTest {
         DocumentVersionRecord previousVersion = fixture.version(previousVersionId, documentId);
         previousVersion.setStatus(DocumentVersionStatus.READY);
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(newVersionId)).thenReturn(Optional.of(newVersion));
@@ -487,7 +487,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -516,7 +516,7 @@ class IngestionPipelineOrchestratorTest {
         verify(fixture.chunkMetadataRepository).deleteByDocumentVersionId(versionId);
         verify(fixture.chunkRepository).deleteByDocumentVersionId(versionId);
         verify(fixture.vectorIndex).deleteDocumentVersion(version.getIndexAlias(), versionId);
-        assertThat(staleArtifact).doesNotExist();
+        verify(fixture.documentStorage).deleteArtifact(staleArtifact.toString());
     }
 
     @Test
@@ -549,7 +549,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -631,7 +631,7 @@ class IngestionPipelineOrchestratorTest {
                 .build();
         EmbeddingProvider provider = embeddingProvider();
 
-        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any())).thenReturn(1);
+        when(fixture.jobRepository.claimJob(any(), any(), anyList(), any(), any(), anyString(), any())).thenReturn(1);
         when(fixture.jobRepository.findById(jobId)).thenReturn(Optional.of(job));
         when(fixture.documentRepository.findById(documentId)).thenReturn(Optional.of(document));
         when(fixture.versionRepository.findById(versionId)).thenReturn(Optional.of(version));
@@ -701,15 +701,15 @@ class IngestionPipelineOrchestratorTest {
                 .containsEntry("ocrProvider", "tesseract-cli");
 
         VectorIndex.VectorIndexRecord vectorRecord = vectorRecordsCaptor.getValue().getFirst();
-        assertThat(vectorRecord.payload()).containsEntry("sourceUri", "s3://tenant-a/policies/sample.pdf");
-        assertThat(vectorRecord.payload()).containsEntry("author", "Alice");
-        assertThat(vectorRecord.payload()).containsEntry("languageCode", "en");
-        assertThat(vectorRecord.payload()).containsEntry("ocrApplied", true);
-        assertThat(vectorRecord.payload()).containsEntry("ocrProvider", "tesseract-cli");
-        assertThat(vectorRecord.payload()).containsEntry("ocrSourceKind", "EMBEDDED_IMAGE");
-        assertThat(vectorRecord.payload().get("ocrConfidenceSummary")).isEqualTo(0.91d);
+        assertThat(vectorRecord.payload())
+                .containsEntry("tenantId", "tenant-a")
+                .containsEntry("documentId", documentId.toString())
+                .containsEntry("documentVersionId", versionId.toString())
+                .containsEntry("embeddingModel", "test-embedding");
         assertThat(vectorRecord.payload()).containsEntry("aclRestricted", false);
         assertThat((List<?>) vectorRecord.payload().get("aclTags")).isEmpty();
+        assertThat(vectorRecord.payload())
+                .doesNotContainKeys("content", "sourceUri", "author", "ocrProvider", "ocrConfidenceSummary");
     }
 
     private static EmbeddingProvider embeddingProvider() {
@@ -756,6 +756,7 @@ class IngestionPipelineOrchestratorTest {
         private final ObjectMapper objectMapper = new ObjectMapper();
         private final AuditEventService auditEventService = mock(AuditEventService.class);
         private final PlatformMetricsRecorder metricsRecorder = mock(PlatformMetricsRecorder.class);
+        private final IngestionLeaseService ingestionLeaseService = mock(IngestionLeaseService.class);
         private final IngestionPipelineOrchestrator orchestrator;
 
         private Fixture() {
@@ -786,6 +787,9 @@ class IngestionPipelineOrchestratorTest {
             when(stageRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
             doNothing().when(metricsRecorder).recordIngestionStage(anyString(), anyString(), any());
             doNothing().when(metricsRecorder).recordIngestionJob(anyString(), anyString(), anyInt());
+            when(ingestionLeaseService.renew(any(), any())).thenReturn(true);
+            when(ingestionLeaseService.isActive(any())).thenReturn(true);
+            when(ingestionLeaseService.claim(any())).thenReturn(true);
             orchestrator = new IngestionPipelineOrchestrator(
                     jobRepository,
                     documentRepository,
@@ -806,7 +810,8 @@ class IngestionPipelineOrchestratorTest {
                     new SyncTaskExecutor(),
                     transactionTemplate,
                     auditEventService,
-                    metricsRecorder);
+                    metricsRecorder,
+                    ingestionLeaseService);
         }
 
         private Map<String, Object> readJsonMap(String json) throws Exception {
@@ -822,6 +827,10 @@ class IngestionPipelineOrchestratorTest {
                     .status(IngestionJobStatus.RUNNING)
                     .attemptCount(attemptCount)
                     .progressPercent(0)
+                    .leaseOwner("worker-test")
+                    .leaseExpiresAt(OffsetDateTime.now().plusMinutes(15))
+                    .heartbeatAt(OffsetDateTime.now())
+                    .executionEpoch(1L)
                     .createdAt(OffsetDateTime.now())
                     .build();
         }

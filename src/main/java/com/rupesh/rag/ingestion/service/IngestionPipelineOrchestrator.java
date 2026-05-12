@@ -41,9 +41,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
@@ -70,125 +77,234 @@ public class IngestionPipelineOrchestrator {
     private final TransactionTemplate transactionTemplate;
     private final AuditEventService auditEventService;
     private final PlatformMetricsRecorder metricsRecorder;
+    private final IngestionLeaseService ingestionLeaseService;
+    private final ScheduledExecutorService leaseHeartbeatExecutor = Executors.newScheduledThreadPool(
+            2,
+            Thread.ofPlatform().name("ingestion-lease-heartbeat-", 0).daemon(true).factory());
 
     public void submit(UUID jobId) {
-        if (properties.getIngestion().isAsyncEnabled()) {
+        if (properties.getIngestion().isAsyncEnabled()
+                || TransactionSynchronizationManager.isSynchronizationActive()) {
             taskExecutor.execute(() -> process(jobId));
         } else {
             process(jobId);
         }
     }
 
-    public void process(UUID jobId) {
-        transactionTemplate.executeWithoutResult(status -> {
-            OffsetDateTime now = OffsetDateTime.now();
-            int claimed = jobRepository.claimJob(
-                    jobId,
-                    IngestionJobStatus.RUNNING,
-                    List.of(IngestionJobStatus.QUEUED, IngestionJobStatus.RETRYING),
-                    now,
-                    now);
-            if (claimed == 0) {
-                return;
-            }
+    public void submitClaimed(UUID jobId) {
+        if (properties.getIngestion().isAsyncEnabled()) {
+            taskExecutor.execute(() -> processClaimed(jobId));
+        } else {
+            processClaimed(jobId);
+        }
+    }
 
+    public void process(UUID jobId) {
+        process(jobId, false);
+    }
+
+    private void processClaimed(UUID jobId) {
+        process(jobId, true);
+    }
+
+    private void process(UUID jobId, boolean alreadyClaimed) {
+        if (!alreadyClaimed && !ingestionLeaseService.claim(jobId)) {
+            return;
+        }
+        PipelineContext context = preparePipeline(jobId);
+        if (context == null) {
+            return;
+        }
+        IngestionJobRecord job = context.job();
+        DocumentRecord document = context.document();
+        DocumentVersionRecord version = context.version();
+        try {
+            cleanupStaleExternalState(context);
+            Path path = documentStorage.resolve(document.getStoragePath());
+            ParsedDocument parsed = runStage(job, IngestionStageType.PARSING,
+                    () -> parserRouter.parse(path, document.getFileName(), document.getMimeType()));
+            persistArtifact(document, version, parsed);
+            ParsedDocument ocrReady = parsed;
+            if (parserRouter.shouldRunOcr(parsed)) {
+                ocrReady = runStage(job, IngestionStageType.OCR,
+                        () -> parserRouter.runOcr(path, document.getFileName(), document.getMimeType(), parsed));
+                persistArtifact(document, version, ocrReady, "OCR_DOCUMENT");
+            }
+            ParsedDocument finalOcrReady = ocrReady;
+            ParsedDocument normalized = runStage(job, IngestionStageType.NORMALIZATION,
+                    () -> normalizationService.normalize(finalOcrReady));
+            persistArtifact(document, version, normalized, "NORMALIZED_DOCUMENT");
+
+            List<ChunkSlice> chunkSlices = runStage(job, IngestionStageType.CHUNKING,
+                    () -> chunkingStrategy.chunk(normalized));
+            List<List<Float>> embeddings = runStage(job, IngestionStageType.EMBEDDING,
+                    () -> embedInBatches(chunkSlices));
+            persistEmbeddingManifest(
+                    document,
+                    version,
+                    normalized,
+                    chunkSlices.size(),
+                    embeddings.isEmpty() ? 0 : embeddings.getFirst().size());
+            runStage(job, IngestionStageType.INDEXING, () -> {
+                index(version, document, chunkSlices, embeddings, normalized);
+                return null;
+            });
+            runStage(job, IngestionStageType.FINALIZATION, () -> {
+                validateIndexedVersion(version, chunkSlices.size());
+                activateVersion(context, normalized, chunkSlices.size());
+                return null;
+            });
+            completePipeline(context, chunkSlices.size());
+        } catch (Exception ex) {
+            failPipeline(context, ex);
+        }
+    }
+
+    private PipelineContext preparePipeline(UUID jobId) {
+        return transactionTemplate.execute(status -> {
             IngestionJobRecord job = jobRepository.findById(jobId)
                     .orElseThrow(() -> new IllegalArgumentException("Job not found: " + jobId));
+            if (job.getStatus() != IngestionJobStatus.RUNNING) {
+                return null;
+            }
             DocumentRecord document = documentRepository.findById(job.getDocumentId())
                     .orElseThrow(() -> new IllegalArgumentException("Document not found: " + job.getDocumentId()));
             DocumentVersionRecord version = versionRepository.findById(job.getDocumentVersionId())
                     .orElseThrow(() -> new IllegalArgumentException("Document version not found: " + job.getDocumentVersionId()));
-            DocumentVersionRecord servingVersion = servingVersion(document, version);
+            boolean servingVersionExists = servingVersion(document, version) != null;
+            List<String> artifactPaths = extractionArtifactRepository
+                    .findByDocumentVersionIdOrderByCreatedAtAsc(version.getId()).stream()
+                    .map(ExtractionArtifactRecord::getArtifactPath)
+                    .toList();
 
-            document.setStatus(servingVersion == null ? DocumentLifecycleStatus.PROCESSING : DocumentLifecycleStatus.READY);
+            document.setStatus(servingVersionExists ? DocumentLifecycleStatus.READY : DocumentLifecycleStatus.PROCESSING);
             version.setStatus(DocumentVersionStatus.PROCESSING);
-            resetVersionState(version);
-
-            try {
-                Path path = documentStorage.resolve(document.getStoragePath());
-                ParsedDocument parsed = runStage(job, IngestionStageType.PARSING, () -> parserRouter.parse(path, document.getFileName(), document.getMimeType()));
-                persistArtifact(document, version, parsed);
-                ParsedDocument ocrReady = parsed;
-                if (parserRouter.shouldRunOcr(parsed)) {
-                    ocrReady = runStage(job, IngestionStageType.OCR, () -> parserRouter.runOcr(path, document.getFileName(), document.getMimeType(), parsed));
-                    persistArtifact(document, version, ocrReady, "OCR_DOCUMENT", "ocr.json");
-                }
-                ParsedDocument finalOcrReady = ocrReady;
-                ParsedDocument normalized = runStage(job, IngestionStageType.NORMALIZATION, () -> normalizationService.normalize(finalOcrReady));
-                persistArtifact(document, version, normalized, "NORMALIZED_DOCUMENT", "normalized.json");
-
-                List<ChunkSlice> chunkSlices = runStage(job, IngestionStageType.CHUNKING, () -> chunkingStrategy.chunk(normalized));
-                List<List<Float>> embeddings = runStage(job, IngestionStageType.EMBEDDING, () ->
-                        embeddingProviderRegistry.defaultProvider().embedBatch(chunkSlices.stream().map(ChunkSlice::getContent).toList()));
-                persistEmbeddingManifest(document, version, normalized, chunkSlices.size(), embeddings.isEmpty() ? 0 : embeddings.getFirst().size());
-                runStage(job, IngestionStageType.INDEXING, () -> {
-                    index(version, document, chunkSlices, embeddings, normalized);
-                    return null;
-                });
-                runStage(job, IngestionStageType.FINALIZATION, () -> {
-                    validateIndexedVersion(version, chunkSlices.size());
-                    markPreviousVersionsSuperseded(document, version);
-                    version.setStatus(DocumentVersionStatus.READY);
-                    version.setParserVersion(normalized.getMetadata().getOrDefault("parserId", "unknown").toString());
-                    version.setLanguageCode(normalized.getLanguageCode());
-                    version.setPageCount(normalized.getPageCount());
-                    version.setTotalChunks(chunkSlices.size());
-                    version.setActivatedAt(OffsetDateTime.now());
-
-                    document.setActiveVersion(version.getVersionNumber());
-                    document.setActiveVersionId(version.getId());
-                    document.setStatus(DocumentLifecycleStatus.READY);
-                    document.setProcessedAt(OffsetDateTime.now());
-                    return null;
-                });
-
-                job.setStatus(IngestionJobStatus.COMPLETED);
-                job.setProgressPercent(100);
-                job.setCompletedAt(OffsetDateTime.now());
-                job.setNextAttemptAt(null);
-                metricsRecorder.recordIngestionJob(job.getJobType(), job.getStatus().name(), job.getAttemptCount());
-                auditEventService.record(
-                        "INGESTION_COMPLETED",
-                        document.getTenantId(),
-                        document.getId(),
-                        version.getId(),
-                        Map.of("jobId", jobId, "chunkCount", chunkSlices.size(), "indexAlias", version.getIndexAlias()));
-            } catch (Exception ex) {
-                job.setFailureReason(ex.getMessage());
-                if (job.getAttemptCount() < properties.getIngestion().getMaxRetries()) {
-                    job.setStatus(IngestionJobStatus.RETRYING);
-                    job.setProgressPercent(0);
-                    job.setNextAttemptAt(OffsetDateTime.now().plusSeconds(backoffSeconds(job.getAttemptCount())));
-                    version.setStatus(DocumentVersionStatus.PENDING);
-                    document.setStatus(servingVersion == null ? DocumentLifecycleStatus.PROCESSING : DocumentLifecycleStatus.READY);
-                    metricsRecorder.recordIngestionJob(job.getJobType(), job.getStatus().name(), job.getAttemptCount());
-                    auditEventService.record(
-                            "INGESTION_RETRY_SCHEDULED",
-                            document.getTenantId(),
-                            document.getId(),
-                            version.getId(),
-                            Map.of(
-                                    "jobId", jobId,
-                                    "attemptCount", job.getAttemptCount(),
-                                    "nextAttemptAt", job.getNextAttemptAt(),
-                                    "error", ex.getMessage()));
-                    return;
-                }
-
-                job.setStatus(IngestionJobStatus.FAILED);
-                job.setCompletedAt(OffsetDateTime.now());
-                job.setNextAttemptAt(null);
-                version.setStatus(DocumentVersionStatus.FAILED);
-                document.setStatus(servingVersion == null ? DocumentLifecycleStatus.FAILED : DocumentLifecycleStatus.READY);
-                metricsRecorder.recordIngestionJob(job.getJobType(), job.getStatus().name(), job.getAttemptCount());
-                auditEventService.record(
-                        "INGESTION_FAILED",
-                        document.getTenantId(),
-                        document.getId(),
-                        version.getId(),
-                        Map.of("jobId", jobId, "error", ex.getMessage(), "attemptCount", job.getAttemptCount()));
-            }
+            resetVersionDatabaseState(version.getId());
+            return new PipelineContext(job, document, version, servingVersionExists, artifactPaths);
         });
+    }
+
+    private void cleanupStaleExternalState(PipelineContext context) {
+        for (String artifactPath : context.artifactPaths()) {
+            documentStorage.deleteArtifact(artifactPath);
+        }
+        vectorIndex.deleteDocumentVersion(context.version().getIndexAlias(), context.version().getId());
+    }
+
+    private void activateVersion(PipelineContext context, ParsedDocument normalized, int chunkCount) {
+        transactionTemplate.executeWithoutResult(status -> {
+            assertLeaseEpoch(context.job());
+            DocumentRecord document = documentRepository.findById(context.document().getId())
+                    .orElseThrow(() -> new IllegalArgumentException("Document not found: " + context.document().getId()));
+            DocumentVersionRecord version = versionRepository.findById(context.version().getId())
+                    .orElseThrow(() -> new IllegalArgumentException("Document version not found: " + context.version().getId()));
+            markPreviousVersionsSuperseded(document, version);
+            version.setStatus(DocumentVersionStatus.READY);
+            version.setParserVersion(normalized.getMetadata().getOrDefault("parserId", "unknown").toString());
+            version.setLanguageCode(normalized.getLanguageCode());
+            version.setPageCount(normalized.getPageCount());
+            version.setTotalChunks(chunkCount);
+            version.setActivatedAt(OffsetDateTime.now());
+            document.setActiveVersion(version.getVersionNumber());
+            document.setActiveVersionId(version.getId());
+            document.setStatus(DocumentLifecycleStatus.READY);
+            document.setProcessedAt(OffsetDateTime.now());
+        });
+    }
+
+    private void completePipeline(PipelineContext context, int chunkCount) {
+        transactionTemplate.executeWithoutResult(status -> {
+            IngestionJobRecord job = assertLeaseEpoch(context.job());
+            job.setStatus(IngestionJobStatus.COMPLETED);
+            job.setProgressPercent(100);
+            job.setCompletedAt(OffsetDateTime.now());
+            job.setNextAttemptAt(null);
+            releaseLease(job);
+            auditEventService.record(
+                    "INGESTION_COMPLETED",
+                    context.document().getTenantId(),
+                    context.document().getId(),
+                    context.version().getId(),
+                    Map.of(
+                            "jobId", job.getId(),
+                            "chunkCount", chunkCount,
+                            "indexAlias", context.version().getIndexAlias()));
+        });
+        metricsRecorder.recordIngestionJob(
+                context.job().getJobType(), IngestionJobStatus.COMPLETED.name(), context.job().getAttemptCount());
+    }
+
+    private void failPipeline(PipelineContext context, Exception failure) {
+        if (!ingestionLeaseService.isActive(context.job())) {
+            return;
+        }
+        String failureMessage = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+        transactionTemplate.executeWithoutResult(status -> {
+            IngestionJobRecord job = assertLeaseEpoch(context.job());
+            DocumentRecord document = documentRepository.findById(context.document().getId())
+                    .orElseThrow(() -> new IllegalArgumentException("Document not found: " + context.document().getId()));
+            DocumentVersionRecord version = versionRepository.findById(context.version().getId())
+                    .orElseThrow(() -> new IllegalArgumentException("Document version not found: " + context.version().getId()));
+            job.setFailureReason(failureMessage);
+            if (job.getAttemptCount() < properties.getIngestion().getMaxRetries()) {
+                job.setStatus(IngestionJobStatus.RETRYING);
+                job.setProgressPercent(0);
+                job.setNextAttemptAt(OffsetDateTime.now().plusSeconds(backoffSeconds(job.getAttemptCount())));
+                releaseLease(job);
+                version.setStatus(DocumentVersionStatus.PENDING);
+                document.setStatus(context.servingVersionExists()
+                        ? DocumentLifecycleStatus.READY
+                        : DocumentLifecycleStatus.PROCESSING);
+                auditEventService.record(
+                        "INGESTION_RETRY_SCHEDULED",
+                        document.getTenantId(),
+                        document.getId(),
+                        version.getId(),
+                        Map.of(
+                                "jobId", job.getId(),
+                                "attemptCount", job.getAttemptCount(),
+                                "nextAttemptAt", job.getNextAttemptAt(),
+                                "error", failureMessage));
+                return;
+            }
+            job.setStatus(IngestionJobStatus.FAILED);
+            job.setCompletedAt(OffsetDateTime.now());
+            job.setNextAttemptAt(null);
+            releaseLease(job);
+            version.setStatus(DocumentVersionStatus.FAILED);
+            document.setStatus(context.servingVersionExists()
+                    ? DocumentLifecycleStatus.READY
+                    : DocumentLifecycleStatus.FAILED);
+            auditEventService.record(
+                    "INGESTION_FAILED",
+                    document.getTenantId(),
+                    document.getId(),
+                    version.getId(),
+                    Map.of("jobId", job.getId(), "error", failureMessage, "attemptCount", job.getAttemptCount()));
+        });
+        IngestionJobStatus outcome = context.job().getAttemptCount() < properties.getIngestion().getMaxRetries()
+                ? IngestionJobStatus.RETRYING
+                : IngestionJobStatus.FAILED;
+        metricsRecorder.recordIngestionJob(context.job().getJobType(), outcome.name(), context.job().getAttemptCount());
+    }
+
+    private IngestionJobRecord assertLeaseEpoch(IngestionJobRecord expected) {
+        IngestionJobRecord current = jobRepository.findById(expected.getId())
+                .orElseThrow(() -> new IllegalArgumentException("Job not found: " + expected.getId()));
+        if (current.getStatus() != IngestionJobStatus.RUNNING
+                || current.getExecutionEpoch() == null
+                || !current.getExecutionEpoch().equals(expected.getExecutionEpoch())
+                || current.getLeaseOwner() == null
+                || !current.getLeaseOwner().equals(expected.getLeaseOwner())) {
+            throw new LeaseLostException(expected.getId());
+        }
+        return current;
+    }
+
+    private void releaseLease(IngestionJobRecord job) {
+        job.setLeaseOwner(null);
+        job.setLeaseExpiresAt(null);
+        job.setHeartbeatAt(null);
     }
 
     private void markPreviousVersionsSuperseded(DocumentRecord document, DocumentVersionRecord activatedVersion) {
@@ -213,29 +329,36 @@ public class IngestionPipelineOrchestrator {
     }
 
     private void persistArtifact(DocumentRecord document, DocumentVersionRecord version, ParsedDocument parsed) throws Exception {
-        persistArtifact(document, version, parsed, "PARSED_DOCUMENT", "parsed.json");
+        persistArtifact(document, version, parsed, "PARSED_DOCUMENT");
     }
 
     private void persistArtifact(
             DocumentRecord document,
             DocumentVersionRecord version,
             ParsedDocument parsed,
-            String artifactType,
-            String artifactSuffix) throws Exception {
-        Path artifactPath = Path.of(properties.getStorage().getArtifactPath())
-                .toAbsolutePath()
-                .normalize()
-                .resolve(document.getId() + "_" + version.getVersionNumber() + "_" + artifactSuffix);
-        Files.createDirectories(artifactPath.getParent());
-        Files.writeString(artifactPath, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(parsed), StandardCharsets.UTF_8);
-        extractionArtifactRepository.save(ExtractionArtifactRecord.builder()
+            String artifactType) throws Exception {
+        Path stagingFile = Files.createTempFile("rag-artifact-", ".json");
+        String artifactPath;
+        try {
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(stagingFile.toFile(), parsed);
+            artifactPath = documentStorage.storeArtifact(
+                    document.getTenantId(),
+                    document.getId(),
+                    version.getId(),
+                    artifactType,
+                    stagingFile);
+        } finally {
+            Files.deleteIfExists(stagingFile);
+        }
+        ExtractionArtifactRecord artifact = ExtractionArtifactRecord.builder()
                 .documentId(document.getId())
                 .documentVersionId(version.getId())
                 .artifactType(artifactType)
-                .artifactPath(artifactPath.toString())
+                .artifactPath(artifactPath)
                 .metadataJson(writeJson(artifactMetadata(document, version, parsed, artifactType)))
                 .createdAt(OffsetDateTime.now())
-                .build());
+                .build();
+        transactionTemplate.executeWithoutResult(status -> extractionArtifactRepository.save(artifact));
     }
 
     private void persistEmbeddingManifest(
@@ -250,7 +373,7 @@ public class IngestionPipelineOrchestrator {
         metadata.put("activeParserVersion", parsed.getMetadata().getOrDefault("parserId", version.getParserVersion()));
         metadata.put("languageCode", parsed.getLanguageCode());
         metadata.put("ocrMetadata", ocrMetadata(parsed));
-        embeddingManifestRepository.save(EmbeddingManifestRecord.builder()
+        EmbeddingManifestRecord manifest = EmbeddingManifestRecord.builder()
                 .documentId(document.getId())
                 .documentVersionId(version.getId())
                 .embeddingProvider(embeddingProviderRegistry.defaultProvider().providerId())
@@ -260,7 +383,8 @@ public class IngestionPipelineOrchestrator {
                 .indexAlias(version.getIndexAlias())
                 .metadataJson(writeJson(metadata))
                 .createdAt(OffsetDateTime.now())
-                .build());
+                .build();
+        transactionTemplate.executeWithoutResult(status -> embeddingManifestRepository.save(manifest));
     }
 
     private void index(
@@ -271,7 +395,7 @@ public class IngestionPipelineOrchestrator {
             ParsedDocument parsed) {
 
         String alias = version.getIndexAlias() == null || version.getIndexAlias().isBlank()
-                ? "rag_chunks"
+                ? properties.getQdrant().getCollectionName()
                 : version.getIndexAlias();
         vectorIndex.ensureCollection(alias, embeddings.isEmpty() ? 768 : embeddings.getFirst().size());
         Map<String, Object> documentMetadata = mergedDocumentMetadata(document, version);
@@ -279,85 +403,98 @@ public class IngestionPipelineOrchestrator {
         List<String> aclTags = aclTags(document.getTenantId(), document.getAccessTagsJson());
         boolean aclRestricted = !aclTags.isEmpty();
 
-        List<VectorIndex.VectorIndexRecord> records = new ArrayList<>();
-        for (int index = 0; index < slices.size(); index++) {
-            ChunkSlice slice = slices.get(index);
-            UUID chunkId = deterministicChunkId(version.getId(), index);
+        int batchSize = Math.max(1, properties.getIngestion().getBatchSize());
+        for (int start = 0; start < slices.size(); start += batchSize) {
+            int end = Math.min(slices.size(), start + batchSize);
+            List<ChunkRecord> chunkRecords = new ArrayList<>(end - start);
+            List<ChunkMetadataRecord> metadataRecords = new ArrayList<>(end - start);
+            List<VectorIndex.VectorIndexRecord> vectorRecords = new ArrayList<>(end - start);
+            for (int index = start; index < end; index++) {
+                ChunkSlice slice = slices.get(index);
+                UUID chunkId = deterministicChunkId(version.getId(), index);
+                chunkRecords.add(ChunkRecord.builder()
+                        .chunkId(chunkId)
+                        .documentId(document.getId())
+                        .documentVersionId(version.getId())
+                        .chunkOrdinal(index)
+                        .content(slice.getContent())
+                        .build());
 
-            chunkRepository.save(ChunkRecord.builder()
-                    .chunkId(chunkId)
-                    .documentId(document.getId())
-                    .documentVersionId(version.getId())
-                    .chunkOrdinal(index)
-                    .content(slice.getContent())
-                    .build());
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("parserLanguage", parsed.getLanguageCode());
+                metadata.put("tenantId", document.getTenantId());
+                metadata.put("accessTagsJson", document.getAccessTagsJson());
+                metadata.put("parserVersion", parsed.getMetadata().getOrDefault("parserId", version.getParserVersion()));
+                metadata.put("versionNumber", version.getVersionNumber());
+                metadata.put("sourceMetadata", documentMetadata);
+                metadata.put("ocrMetadata", ocrMetadata);
+                metadata.put("sourceUri", stringValue(documentMetadata.get("sourceUri")));
+                metadata.put("author", stringValue(documentMetadata.get("author")));
+                metadata.put("ocrApplied", booleanValue(ocrMetadata.get("ocrApplied")));
+                metadata.put("ocrProvider", stringValue(ocrMetadata.get("ocrProvider")));
+                metadata.put("aclTags", aclTags);
+                metadata.put("aclRestricted", aclRestricted);
+                metadataRecords.add(ChunkMetadataRecord.builder()
+                        .documentId(document.getId())
+                        .documentVersionId(version.getId())
+                        .chunkId(chunkId)
+                        .chunkIndex(index)
+                        .pageNumber(slice.getPageNumber())
+                        .sectionTitle(slice.getSectionTitle())
+                        .subsectionTitle(slice.getSubsectionTitle())
+                        .sectionPath(slice.getSectionPath())
+                        .contentKind(slice.getContentKind())
+                        .tokenCount(slice.getTokenCount())
+                        .documentHash(document.getSha256Hash())
+                        .embeddingModel(embeddingProviderRegistry.defaultProvider().modelId())
+                        .indexAlias(alias)
+                        .metadataJson(writeJson(metadata))
+                        .build());
 
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("parserLanguage", parsed.getLanguageCode());
-            metadata.put("tenantId", document.getTenantId());
-            metadata.put("accessTagsJson", document.getAccessTagsJson());
-            metadata.put("parserVersion", parsed.getMetadata().getOrDefault("parserId", version.getParserVersion()));
-            metadata.put("versionNumber", version.getVersionNumber());
-            metadata.put("sourceMetadata", documentMetadata);
-            metadata.put("ocrMetadata", ocrMetadata);
-            metadata.put("sourceUri", stringValue(documentMetadata.get("sourceUri")));
-            metadata.put("author", stringValue(documentMetadata.get("author")));
-            metadata.put("ocrApplied", booleanValue(ocrMetadata.get("ocrApplied")));
-            metadata.put("ocrProvider", stringValue(ocrMetadata.get("ocrProvider")));
-            metadata.put("aclTags", aclTags);
-            metadata.put("aclRestricted", aclRestricted);
-
-            chunkMetadataRepository.save(ChunkMetadataRecord.builder()
-                    .documentId(document.getId())
-                    .documentVersionId(version.getId())
-                    .chunkId(chunkId)
-                    .chunkIndex(index)
-                    .pageNumber(slice.getPageNumber())
-                    .sectionTitle(slice.getSectionTitle())
-                    .subsectionTitle(slice.getSubsectionTitle())
-                    .sectionPath(slice.getSectionPath())
-                    .contentKind(slice.getContentKind())
-                    .tokenCount(slice.getTokenCount())
-                    .documentHash(document.getSha256Hash())
-                    .embeddingModel(embeddingProviderRegistry.defaultProvider().modelId())
-                    .indexAlias(alias)
-                    .metadataJson(writeJson(metadata))
-                    .build());
-
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("tenantId", document.getTenantId());
-            payload.put("documentId", document.getId().toString());
-            payload.put("documentVersionId", version.getId().toString());
-            payload.put("versionNumber", version.getVersionNumber());
-            payload.put("chunkId", chunkId.toString());
-            payload.put("chunkIndex", index);
-            payload.put("section", slice.getSectionTitle());
-            payload.put("subsection", slice.getSubsectionTitle());
-            payload.put("page", slice.getPageNumber());
-            payload.put("fileName", document.getFileName());
-            payload.put("documentTitle", document.getFileName());
-            payload.put("contentKind", slice.getContentKind());
-            payload.put("sectionPath", slice.getSectionPath());
-            payload.put("documentHash", document.getSha256Hash());
-            payload.put("embeddingModel", embeddingProviderRegistry.defaultProvider().modelId());
-            payload.put("parserVersion", parsed.getMetadata().getOrDefault("parserId", version.getParserVersion()));
-            payload.put("indexAlias", alias);
-            payload.put("accessTags", readAccessTags(document.getAccessTagsJson()));
-            payload.put("aclTags", aclTags);
-            payload.put("aclRestricted", aclRestricted);
-            payload.put("sourceUri", stringValue(documentMetadata.get("sourceUri")));
-            payload.put("author", stringValue(documentMetadata.get("author")));
-            payload.put("languageCode", parsed.getLanguageCode());
-            payload.put("ocrApplied", booleanValue(ocrMetadata.get("ocrApplied")));
-            payload.put("ocrProvider", stringValue(ocrMetadata.get("ocrProvider")));
-            payload.put("ocrSourceKind", stringValue(ocrMetadata.get("ocrSourceKind")));
-            payload.put("ocrConfidenceSummary", ocrMetadata.get("ocrConfidenceSummary"));
-            payload.put("content", slice.getContent());
-
-            records.add(new VectorIndex.VectorIndexRecord(chunkId.toString(), embeddings.get(index), payload));
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("tenantId", document.getTenantId());
+                payload.put("documentId", document.getId().toString());
+                payload.put("documentVersionId", version.getId().toString());
+                payload.put("versionNumber", version.getVersionNumber());
+                payload.put("chunkId", chunkId.toString());
+                payload.put("chunkIndex", index);
+                payload.put("section", slice.getSectionTitle());
+                payload.put("subsection", slice.getSubsectionTitle());
+                payload.put("page", slice.getPageNumber());
+                payload.put("fileName", document.getFileName());
+                payload.put("documentTitle", document.getFileName());
+                payload.put("contentKind", slice.getContentKind());
+                payload.put("sectionPath", slice.getSectionPath());
+                payload.put("documentHash", document.getSha256Hash());
+                payload.put("embeddingModel", embeddingProviderRegistry.defaultProvider().modelId());
+                payload.put("languageCode", parsed.getLanguageCode());
+                payload.put("aclTags", aclTags);
+                payload.put("aclRestricted", aclRestricted);
+                vectorRecords.add(new VectorIndex.VectorIndexRecord(
+                        chunkId.toString(), embeddings.get(index), payload));
+            }
+            transactionTemplate.executeWithoutResult(status -> {
+                chunkRecords.forEach(chunkRepository::save);
+                metadataRecords.forEach(chunkMetadataRepository::save);
+            });
+            vectorIndex.upsert(alias, vectorRecords);
         }
+    }
 
-        vectorIndex.upsert(alias, records);
+    private List<List<Float>> embedInBatches(List<ChunkSlice> slices) {
+        int batchSize = Math.max(1, properties.getIngestion().getBatchSize());
+        List<List<Float>> embeddings = new ArrayList<>(slices.size());
+        for (int start = 0; start < slices.size(); start += batchSize) {
+            int end = Math.min(slices.size(), start + batchSize);
+            List<String> texts = slices.subList(start, end).stream().map(ChunkSlice::getContent).toList();
+            List<List<Float>> batch = embeddingProviderRegistry.defaultProvider().embedBatch(texts);
+            if (batch.size() != texts.size()) {
+                throw new IllegalStateException(
+                        "Embedding provider returned " + batch.size() + " vectors for batch size " + texts.size());
+            }
+            embeddings.addAll(batch);
+        }
+        return embeddings;
     }
 
     private Map<String, Object> artifactMetadata(
@@ -457,52 +594,76 @@ public class IngestionPipelineOrchestrator {
         }
     }
 
-    private void resetVersionState(DocumentVersionRecord version) {
-        deleteArtifactFiles(version.getId());
-        extractionArtifactRepository.deleteByDocumentVersionId(version.getId());
-        embeddingManifestRepository.deleteByDocumentVersionId(version.getId());
-        chunkMetadataRepository.deleteByDocumentVersionId(version.getId());
-        chunkRepository.deleteByDocumentVersionId(version.getId());
-        vectorIndex.deleteDocumentVersion(version.getIndexAlias(), version.getId());
-    }
-
-    private void deleteArtifactFiles(UUID documentVersionId) {
-        List<ExtractionArtifactRecord> artifacts = extractionArtifactRepository.findByDocumentVersionIdOrderByCreatedAtAsc(documentVersionId);
-        for (ExtractionArtifactRecord artifact : artifacts) {
-            try {
-                Files.deleteIfExists(Path.of(artifact.getArtifactPath()));
-            } catch (Exception ex) {
-                throw new IllegalStateException("Failed to delete stale artifact " + artifact.getArtifactPath(), ex);
-            }
-        }
+    private void resetVersionDatabaseState(UUID documentVersionId) {
+        extractionArtifactRepository.deleteByDocumentVersionId(documentVersionId);
+        embeddingManifestRepository.deleteByDocumentVersionId(documentVersionId);
+        chunkMetadataRepository.deleteByDocumentVersionId(documentVersionId);
+        chunkRepository.deleteByDocumentVersionId(documentVersionId);
     }
 
     private <T> T runStage(IngestionJobRecord job, IngestionStageType stage, StageAction<T> action) throws Exception {
+        LeaseHeartbeat heartbeat = startHeartbeat(job);
         OffsetDateTime startedAt = OffsetDateTime.now();
-        IngestionStageRunRecord stageRun = stageRepository.save(IngestionStageRunRecord.builder()
+        IngestionStageRunRecord stageRun = transactionTemplate.execute(status -> stageRepository.save(IngestionStageRunRecord.builder()
                 .ingestionJobId(job.getId())
                 .stage(stage)
                 .status(IngestionJobStatus.RUNNING)
                 .message(stage.name() + " started")
                 .startedAt(startedAt)
-                .build());
+                .build()));
+        if (stageRun == null) {
+            throw new IllegalStateException("Failed to persist stage checkpoint " + stage);
+        }
         try {
             T value = action.run();
+            heartbeat.close();
+            if (heartbeat.lost() || !ingestionLeaseService.renew(job, progressFor(stage))) {
+                throw new LeaseLostException(job.getId());
+            }
             stageRun.setStatus(IngestionJobStatus.COMPLETED);
             stageRun.setCompletedAt(OffsetDateTime.now());
             stageRun.setDurationMs(java.time.Duration.between(startedAt, stageRun.getCompletedAt()).toMillis());
             stageRun.setMessage(stage.name() + " completed");
+            transactionTemplate.executeWithoutResult(status -> stageRepository.save(stageRun));
             metricsRecorder.recordIngestionStage(stage.name(), stageRun.getStatus().name(), java.time.Duration.ofMillis(stageRun.getDurationMs()));
-            job.setProgressPercent(progressFor(stage));
             return value;
         } catch (Exception ex) {
+            heartbeat.close();
             stageRun.setStatus(IngestionJobStatus.FAILED);
             stageRun.setCompletedAt(OffsetDateTime.now());
             stageRun.setDurationMs(java.time.Duration.between(startedAt, stageRun.getCompletedAt()).toMillis());
-            stageRun.setMessage(ex.getMessage());
+            stageRun.setMessage(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+            transactionTemplate.executeWithoutResult(status -> stageRepository.save(stageRun));
             metricsRecorder.recordIngestionStage(stage.name(), stageRun.getStatus().name(), java.time.Duration.ofMillis(stageRun.getDurationMs()));
             throw ex;
         }
+    }
+
+    private LeaseHeartbeat startHeartbeat(IngestionJobRecord job) {
+        if (!ingestionLeaseService.renew(job, null)) {
+            throw new LeaseLostException(job.getId());
+        }
+        AtomicBoolean lost = new AtomicBoolean(false);
+        long periodSeconds = Math.max(1, properties.getIngestion().getLeaseDurationSeconds() / 3L);
+        ScheduledFuture<?> future = leaseHeartbeatExecutor.scheduleWithFixedDelay(
+                () -> {
+                    try {
+                        if (!ingestionLeaseService.renew(job, null)) {
+                            lost.set(true);
+                        }
+                    } catch (RuntimeException ex) {
+                        lost.set(true);
+                    }
+                },
+                periodSeconds,
+                periodSeconds,
+                TimeUnit.SECONDS);
+        return new LeaseHeartbeat(future, lost);
+    }
+
+    @PreDestroy
+    void closeLeaseHeartbeatExecutor() {
+        leaseHeartbeatExecutor.shutdownNow();
     }
 
     private int progressFor(IngestionStageType stage) {
@@ -557,5 +718,30 @@ public class IngestionPipelineOrchestrator {
     @FunctionalInterface
     private interface StageAction<T> {
         T run() throws Exception;
+    }
+
+    private record PipelineContext(
+            IngestionJobRecord job,
+            DocumentRecord document,
+            DocumentVersionRecord version,
+            boolean servingVersionExists,
+            List<String> artifactPaths) {
+    }
+
+    private record LeaseHeartbeat(ScheduledFuture<?> future, AtomicBoolean lostFlag) implements AutoCloseable {
+        boolean lost() {
+            return lostFlag.get();
+        }
+
+        @Override
+        public void close() {
+            future.cancel(false);
+        }
+    }
+
+    private static final class LeaseLostException extends IllegalStateException {
+        private LeaseLostException(UUID jobId) {
+            super("Ingestion lease lost for job " + jobId);
+        }
     }
 }
