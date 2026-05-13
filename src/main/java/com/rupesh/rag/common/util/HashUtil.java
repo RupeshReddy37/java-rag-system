@@ -4,8 +4,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
 import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
 
 public class HashUtil {
+
+    private HashUtil() {
+    }
 
     public static String generateSha256(MultipartFile file) {
 
@@ -33,6 +37,20 @@ public class HashUtil {
 
         } catch (Exception e) {
             throw new RuntimeException("Failed to generate SHA-256 hash");
+        }
+    }
+
+    public static String generateSha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder result = new StringBuilder(hashBytes.length * 2);
+            for (byte hashByte : hashBytes) {
+                result.append(String.format("%02x", hashByte));
+            }
+            return result.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to generate SHA-256 hash", ex);
         }
     }
 }

@@ -34,4 +34,14 @@ public class ConversationRecord {
     private String messagesJson;
 
     private OffsetDateTime updatedAt;
+
+    @Builder.Default
+    @Column(nullable = false)
+    private Long rowVersion = 0L;
+
+    private OffsetDateTime expiresAt;
+
+    private OffsetDateTime deletionRequestedAt;
+
+    private OffsetDateTime deletedAt;
 }

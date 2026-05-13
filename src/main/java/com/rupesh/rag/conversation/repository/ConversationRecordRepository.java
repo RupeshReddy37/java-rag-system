@@ -8,4 +8,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface ConversationRecordRepository extends JpaRepository<ConversationRecord, UUID> {
 
     Optional<ConversationRecord> findByIdAndTenantId(UUID id, String tenantId);
+
+    Optional<ConversationRecord> findByIdAndTenantIdAndDeletedAtIsNull(UUID id, String tenantId);
 }
