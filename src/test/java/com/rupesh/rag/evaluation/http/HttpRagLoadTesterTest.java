@@ -61,6 +61,8 @@ class HttpRagLoadTesterTest {
             loadTest.setWarmupIterations(1);
             loadTest.setMeasuredIterations(4);
             loadTest.setRequestTimeoutSeconds(5);
+            loadTest.setStreaming(false);
+            loadTest.setEnforceThresholds(false);
             HttpRagLoadTester tester = new HttpRagLoadTester(loadTest);
             Path output = tempDir.resolve("load-report.json");
 

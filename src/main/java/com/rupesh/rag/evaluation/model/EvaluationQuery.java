@@ -12,5 +12,22 @@ public record EvaluationQuery(
         String tenantId,
         String documentId,
         List<String> accessTags,
-        Integer topK) {
+        Integer topK,
+        Boolean shouldAbstain,
+        Boolean hardQuery) {
+
+    public EvaluationQuery(
+            String id,
+            String question,
+            String expectedAnswer,
+            List<String> expectedChunkIds,
+            List<String> expectedDocumentIds,
+            List<String> expectedTerms,
+            String tenantId,
+            String documentId,
+            List<String> accessTags,
+            Integer topK) {
+        this(id, question, expectedAnswer, expectedChunkIds, expectedDocumentIds, expectedTerms,
+                tenantId, documentId, accessTags, topK, false, false);
+    }
 }

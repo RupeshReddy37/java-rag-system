@@ -6,6 +6,7 @@ import com.rupesh.rag.evaluation.model.EvaluationResult;
 import com.rupesh.rag.evaluation.model.QueryResponseEnvelope;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -31,11 +32,28 @@ public class RetrievalEvaluationMetrics {
                         .distinct()
                         .toList();
 
-        double recallAtK = recallAtK(query.expectedChunkIds(), returnedChunkIds);
-        double mrr = mrr(query.expectedChunkIds(), returnedChunkIds);
-        double ndcg = ndcg(query.expectedChunkIds(), returnedChunkIds);
-        double citationCorrectness = citationCorrectness(query, returnedChunkIds, returnedDocumentIds);
+        List<String> denseChunkIds = diagnosticIds(response.diagnostics(), "denseCandidateChunkIds");
+        List<String> lexicalChunkIds = diagnosticIds(response.diagnostics(), "lexicalCandidateChunkIds");
+        List<String> hybridChunkIds = diagnosticIds(response.diagnostics(), "hybridCandidateChunkIds");
+        if (hybridChunkIds.isEmpty()) {
+            hybridChunkIds = returnedChunkIds;
+        }
+
+        double recallAtK = recallAtK(query.expectedChunkIds(), limit(hybridChunkIds, 20));
+        double mrr = mrr(query.expectedChunkIds(), limit(hybridChunkIds, 10));
+        double ndcg = ndcg(query.expectedChunkIds(), limit(hybridChunkIds, 10));
+        double citationPrecision = citationPrecision(query, returnedChunkIds, returnedDocumentIds);
+        double citationRecall = citationRecall(query, returnedChunkIds, returnedDocumentIds);
+        double citationCorrectness = f1(citationPrecision, citationRecall);
         double answerGroundedness = answerGroundedness(query.expectedTerms(), response.answer());
+        boolean expectedAbstention = Boolean.TRUE.equals(query.shouldAbstain());
+        boolean actualAbstention = isAbstention(response.answer());
+        double unsupportedClaimRate = expectedAbstention && actualAbstention
+                ? 0.0d
+                : 1.0d - answerGroundedness;
+        double denseRecall = recallAtK(query.expectedChunkIds(), limit(denseChunkIds, 20));
+        double lexicalRecall = recallAtK(query.expectedChunkIds(), limit(lexicalChunkIds, 20));
+        double hybridLift = recallAtK - Math.max(denseRecall, lexicalRecall);
 
         return new EvaluationResult(
                 query.id(),
@@ -48,7 +66,16 @@ public class RetrievalEvaluationMetrics {
                 mrr,
                 ndcg,
                 citationCorrectness,
+                citationPrecision,
+                citationRecall,
                 answerGroundedness,
+                unsupportedClaimRate,
+                expectedAbstention,
+                actualAbstention,
+                Boolean.TRUE.equals(query.hardQuery()),
+                denseRecall,
+                lexicalRecall,
+                hybridLift,
                 latencyMs,
                 returnedChunkIds,
                 returnedDocumentIds);
@@ -57,6 +84,13 @@ public class RetrievalEvaluationMetrics {
     public EvaluationReport summarize(List<EvaluationResult> results) {
         List<EvaluationResult> successful = results.stream().filter(EvaluationResult::success).toList();
         List<Long> latencies = successful.stream().map(EvaluationResult::latencyMs).sorted().toList();
+        long truePositiveAbstentions = successful.stream()
+                .filter(result -> result.expectedAbstention() && result.actualAbstention())
+                .count();
+        long predictedAbstentions = successful.stream().filter(EvaluationResult::actualAbstention).count();
+        long expectedAbstentions = successful.stream().filter(EvaluationResult::expectedAbstention).count();
+        double abstentionPrecision = ratio(truePositiveAbstentions, predictedAbstentions);
+        double abstentionRecall = ratio(truePositiveAbstentions, expectedAbstentions);
         return new EvaluationReport(
                 new EvaluationReport.Summary(
                         results.size(),
@@ -65,7 +99,17 @@ public class RetrievalEvaluationMetrics {
                         average(successful.stream().map(EvaluationResult::mrr).toList()),
                         average(successful.stream().map(EvaluationResult::ndcg).toList()),
                         average(successful.stream().map(EvaluationResult::citationCorrectness).toList()),
+                        average(successful.stream().map(EvaluationResult::citationPrecision).toList()),
+                        average(successful.stream().map(EvaluationResult::citationRecall).toList()),
                         average(successful.stream().map(EvaluationResult::answerGroundedness).toList()),
+                        average(successful.stream().map(EvaluationResult::unsupportedClaimRate).toList()),
+                        abstentionPrecision,
+                        abstentionRecall,
+                        f1(abstentionPrecision, abstentionRecall),
+                        average(successful.stream()
+                                .filter(EvaluationResult::hardQuery)
+                                .map(EvaluationResult::hybridLift)
+                                .toList()),
                         percentile(latencies, 0.50d),
                         percentile(latencies, 0.95d),
                         percentile(latencies, 0.99d)),
@@ -110,17 +154,36 @@ public class RetrievalEvaluationMetrics {
         return idcg == 0.0d ? 0.0d : dcg / idcg;
     }
 
-    double citationCorrectness(EvaluationQuery query, List<String> returnedChunkIds, List<String> returnedDocumentIds) {
+    double citationPrecision(EvaluationQuery query, List<String> returnedChunkIds, List<String> returnedDocumentIds) {
         List<String> expectedChunkIds = query.expectedChunkIds() == null ? List.of() : query.expectedChunkIds();
         List<String> expectedDocumentIds = query.expectedDocumentIds() == null ? List.of() : query.expectedDocumentIds();
-        if (returnedChunkIds.isEmpty() && returnedDocumentIds.isEmpty()) {
-            return 0.0d;
+        if (!expectedChunkIds.isEmpty()) {
+            if (returnedChunkIds.isEmpty()) {
+                return 0.0d;
+            }
+            long hits = returnedChunkIds.stream().filter(expectedChunkIds::contains).count();
+            return hits / (double) returnedChunkIds.size();
         }
-        long chunkHits = returnedChunkIds.stream().filter(expectedChunkIds::contains).count();
-        long documentHits = returnedDocumentIds.stream().filter(expectedDocumentIds::contains).count();
-        double numerator = chunkHits + documentHits;
-        double denominator = returnedChunkIds.size() + Math.max(1, returnedDocumentIds.size());
-        return denominator == 0.0d ? 0.0d : numerator / denominator;
+        if (!expectedDocumentIds.isEmpty()) {
+            if (returnedDocumentIds.isEmpty()) {
+                return 0.0d;
+            }
+            long hits = returnedDocumentIds.stream().filter(expectedDocumentIds::contains).count();
+            return hits / (double) returnedDocumentIds.size();
+        }
+        return returnedChunkIds.isEmpty() && returnedDocumentIds.isEmpty() ? 1.0d : 0.0d;
+    }
+
+    double citationRecall(EvaluationQuery query, List<String> returnedChunkIds, List<String> returnedDocumentIds) {
+        List<String> expectedChunkIds = query.expectedChunkIds() == null ? List.of() : query.expectedChunkIds();
+        if (!expectedChunkIds.isEmpty()) {
+            return recallAtK(expectedChunkIds, returnedChunkIds);
+        }
+        List<String> expectedDocumentIds = query.expectedDocumentIds() == null ? List.of() : query.expectedDocumentIds();
+        if (!expectedDocumentIds.isEmpty()) {
+            return recallAtK(expectedDocumentIds, returnedDocumentIds);
+        }
+        return returnedChunkIds.isEmpty() && returnedDocumentIds.isEmpty() ? 1.0d : 0.0d;
     }
 
     double answerGroundedness(List<String> expectedTerms, String answer) {
@@ -140,6 +203,36 @@ public class RetrievalEvaluationMetrics {
             return 0.0d;
         }
         return values.stream().mapToDouble(Double::doubleValue).average().orElse(0.0d);
+    }
+
+    private List<String> diagnosticIds(Map<String, Object> diagnostics, String key) {
+        if (diagnostics == null || !(diagnostics.get(key) instanceof List<?> values)) {
+            return List.of();
+        }
+        return values.stream().filter(java.util.Objects::nonNull).map(Object::toString).toList();
+    }
+
+    private List<String> limit(List<String> values, int maximum) {
+        return values.size() <= maximum ? values : values.subList(0, maximum);
+    }
+
+    private boolean isAbstention(String answer) {
+        if (answer == null || answer.isBlank()) {
+            return true;
+        }
+        String normalized = answer.toLowerCase(Locale.ROOT);
+        return List.of("cannot answer", "can't answer", "insufficient context", "not enough information",
+                        "do not have enough information", "don't know", "do not know")
+                .stream()
+                .anyMatch(normalized::contains);
+    }
+
+    private double ratio(long numerator, long denominator) {
+        return denominator == 0 ? 1.0d : numerator / (double) denominator;
+    }
+
+    private double f1(double precision, double recall) {
+        return precision + recall == 0.0d ? 0.0d : 2.0d * precision * recall / (precision + recall);
     }
 
     private double percentile(List<Long> latencies, double percentile) {

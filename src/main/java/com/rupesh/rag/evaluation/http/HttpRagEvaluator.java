@@ -53,11 +53,17 @@ public class HttpRagEvaluator {
             evaluator.run(datasetResource, apiUrl, outputPath);
         } catch (Exception ex) {
             log.error("Evaluation failed", ex);
+            throw new IllegalStateException("Evaluation failed", ex);
         }
     }
 
     public EvaluationReport run(String datasetResource, String apiUrl, Path outputPath) throws Exception {
         List<EvaluationQuery> dataset = loadDataset(datasetResource);
+        if (dataset.size() < evaluationProperties.getMinimumDatasetSize()) {
+            throw new IllegalStateException("Evaluation dataset has " + dataset.size()
+                    + " queries; production certification requires at least "
+                    + evaluationProperties.getMinimumDatasetSize());
+        }
         Files.createDirectories(outputPath.toAbsolutePath().normalize().getParent());
 
         List<EvaluationResult> results = new ArrayList<>();
@@ -67,6 +73,7 @@ public class HttpRagEvaluator {
 
         EvaluationReport report = metrics.summarize(results);
         objectMapper.writerWithDefaultPrettyPrinter().writeValue(outputPath.toFile(), report);
+        assertThresholds(report);
 
         log.info("Evaluation completed: dataset={}, results={}, recall@k={}, mrr={}, ndcg={}, citationCorrectness={}",
                 datasetResource,
@@ -86,13 +93,16 @@ public class HttpRagEvaluator {
         long startedAt = System.nanoTime();
         try {
             String requestBody = objectMapper.writeValueAsString(buildRequest(query));
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(apiUrl))
                     .timeout(Duration.ofSeconds(Math.max(1, evaluationProperties.getRequestTimeoutSeconds())))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(requestBody))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(requestBody));
+            if (evaluationProperties.getBearerToken() != null && !evaluationProperties.getBearerToken().isBlank()) {
+                requestBuilder.header("Authorization", "Bearer " + evaluationProperties.getBearerToken().trim());
+            }
+            HttpRequest request = requestBuilder.build();
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             long latencyMs = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
@@ -146,7 +156,11 @@ public class HttpRagEvaluator {
                         .map(this::toCitation)
                         .toList()
                 : List.of();
-        return new QueryResponseEnvelope(answer, citations);
+        Map<String, Object> diagnostics = raw.get("diagnostics") instanceof Map<?, ?> values
+                ? values.entrySet().stream().collect(java.util.stream.Collectors.toMap(
+                        entry -> entry.getKey().toString(), Map.Entry::getValue))
+                : Map.of();
+        return new QueryResponseEnvelope(answer, citations, diagnostics);
     }
 
     private SourceCitation toCitation(Map<?, ?> raw) {
@@ -186,6 +200,11 @@ public class HttpRagEvaluator {
         EnterpriseRagProperties.Evaluation evaluation = new EnterpriseRagProperties.Evaluation();
         evaluation.setTopK(intSetting("RAG_EVALUATION_TOP_K", "enterprise.rag.evaluation.top-k", "rag.evaluation.top-k", evaluation.getTopK()));
         evaluation.setFinalK(intSetting("RAG_EVALUATION_FINAL_K", "enterprise.rag.evaluation.final-k", "rag.evaluation.final-k", evaluation.getFinalK()));
+        evaluation.setMinimumDatasetSize(intSetting(
+                "RAG_EVALUATION_MINIMUM_DATASET_SIZE",
+                "enterprise.rag.evaluation.minimum-dataset-size",
+                "rag.evaluation.minimum-dataset-size",
+                evaluation.getMinimumDatasetSize()));
         evaluation.setDatasetResource(stringSetting(
                 "RAG_EVALUATION_DATASET_RESOURCE",
                 "enterprise.rag.evaluation.dataset-resource",
@@ -211,7 +230,58 @@ public class HttpRagEvaluator {
                 "enterprise.rag.evaluation.request-timeout-seconds",
                 "rag.evaluation.request-timeout-seconds",
                 evaluation.getRequestTimeoutSeconds()));
+        evaluation.setBearerToken(stringSetting(
+                "RAG_EVALUATION_BEARER_TOKEN",
+                "enterprise.rag.evaluation.bearer-token",
+                "rag.evaluation.bearer-token",
+                evaluation.getBearerToken()));
+        evaluation.setMinSuccessRate(doubleSetting("RAG_EVALUATION_MIN_SUCCESS_RATE", "enterprise.rag.evaluation.min-success-rate", evaluation.getMinSuccessRate()));
+        evaluation.setMinRecallAtK(doubleSetting("RAG_EVALUATION_MIN_RECALL_AT_K", "enterprise.rag.evaluation.min-recall-at-k", evaluation.getMinRecallAtK()));
+        evaluation.setMinMrr(doubleSetting("RAG_EVALUATION_MIN_MRR", "enterprise.rag.evaluation.min-mrr", evaluation.getMinMrr()));
+        evaluation.setMinNdcg(doubleSetting("RAG_EVALUATION_MIN_NDCG", "enterprise.rag.evaluation.min-ndcg", evaluation.getMinNdcg()));
+        evaluation.setMinCitationCorrectness(doubleSetting("RAG_EVALUATION_MIN_CITATION_CORRECTNESS", "enterprise.rag.evaluation.min-citation-correctness", evaluation.getMinCitationCorrectness()));
+        evaluation.setMinCitationPrecision(doubleSetting("RAG_EVALUATION_MIN_CITATION_PRECISION", "enterprise.rag.evaluation.min-citation-precision", evaluation.getMinCitationPrecision()));
+        evaluation.setMinCitationRecall(doubleSetting("RAG_EVALUATION_MIN_CITATION_RECALL", "enterprise.rag.evaluation.min-citation-recall", evaluation.getMinCitationRecall()));
+        evaluation.setMinAnswerGroundedness(doubleSetting("RAG_EVALUATION_MIN_ANSWER_GROUNDEDNESS", "enterprise.rag.evaluation.min-answer-groundedness", evaluation.getMinAnswerGroundedness()));
+        evaluation.setMaxUnsupportedClaimRate(doubleSetting("RAG_EVALUATION_MAX_UNSUPPORTED_CLAIM_RATE", "enterprise.rag.evaluation.max-unsupported-claim-rate", evaluation.getMaxUnsupportedClaimRate()));
+        evaluation.setMinAbstentionF1(doubleSetting("RAG_EVALUATION_MIN_ABSTENTION_F1", "enterprise.rag.evaluation.min-abstention-f1", evaluation.getMinAbstentionF1()));
+        evaluation.setMinHardQueryHybridLift(doubleSetting("RAG_EVALUATION_MIN_HARD_QUERY_HYBRID_LIFT", "enterprise.rag.evaluation.min-hard-query-hybrid-lift", evaluation.getMinHardQueryHybridLift()));
+        evaluation.setMaxP95LatencyMs(doubleSetting("RAG_EVALUATION_MAX_P95_LATENCY_MS", "enterprise.rag.evaluation.max-p95-latency-ms", evaluation.getMaxP95LatencyMs()));
         return evaluation;
+    }
+
+    void assertThresholds(EvaluationReport report) {
+        EvaluationReport.Summary summary = report.summary();
+        List<String> failures = new ArrayList<>();
+        double successRate = summary.totalQueries() == 0
+                ? 0.0d
+                : (double) summary.successfulQueries() / summary.totalQueries();
+        requireAtLeast(failures, "successRate", successRate, evaluationProperties.getMinSuccessRate());
+        requireAtLeast(failures, "recallAtK", summary.recallAtK(), evaluationProperties.getMinRecallAtK());
+        requireAtLeast(failures, "mrr", summary.mrr(), evaluationProperties.getMinMrr());
+        requireAtLeast(failures, "ndcg", summary.ndcg(), evaluationProperties.getMinNdcg());
+        requireAtLeast(failures, "citationCorrectness", summary.citationCorrectness(), evaluationProperties.getMinCitationCorrectness());
+        requireAtLeast(failures, "citationPrecision", summary.citationPrecision(), evaluationProperties.getMinCitationPrecision());
+        requireAtLeast(failures, "citationRecall", summary.citationRecall(), evaluationProperties.getMinCitationRecall());
+        requireAtLeast(failures, "answerGroundedness", summary.answerGroundedness(), evaluationProperties.getMinAnswerGroundedness());
+        requireAtLeast(failures, "abstentionF1", summary.abstentionF1(), evaluationProperties.getMinAbstentionF1());
+        requireAtLeast(failures, "hardQueryHybridLift", summary.hardQueryHybridLift(), evaluationProperties.getMinHardQueryHybridLift());
+        if (summary.unsupportedClaimRate() > evaluationProperties.getMaxUnsupportedClaimRate()) {
+            failures.add("unsupportedClaimRate=" + summary.unsupportedClaimRate() + " exceeds "
+                    + evaluationProperties.getMaxUnsupportedClaimRate());
+        }
+        if (summary.p95LatencyMs() > evaluationProperties.getMaxP95LatencyMs()) {
+            failures.add("p95LatencyMs=" + summary.p95LatencyMs() + " exceeds " + evaluationProperties.getMaxP95LatencyMs());
+        }
+        if (!failures.isEmpty()) {
+            throw new IllegalStateException("RAG evaluation gates failed: " + String.join("; ", failures));
+        }
+    }
+
+    private static void requireAtLeast(List<String> failures, String metric, double actual, double minimum) {
+        if (actual < minimum) {
+            failures.add(metric + "=" + actual + " is below " + minimum);
+        }
     }
 
     private static String stringSetting(String envName, String propertyName, String legacyPropertyName, String defaultValue) {
@@ -234,6 +304,15 @@ public class HttpRagEvaluator {
             return Integer.parseInt(value);
         } catch (NumberFormatException ex) {
             throw new IllegalStateException("Invalid integer value for " + propertyName + ": " + value, ex);
+        }
+    }
+
+    private static double doubleSetting(String envName, String propertyName, double defaultValue) {
+        String value = stringSetting(envName, propertyName, propertyName, Double.toString(defaultValue));
+        try {
+            return Double.parseDouble(value);
+        } catch (NumberFormatException ex) {
+            throw new IllegalStateException("Invalid decimal value for " + propertyName + ": " + value, ex);
         }
     }
 
