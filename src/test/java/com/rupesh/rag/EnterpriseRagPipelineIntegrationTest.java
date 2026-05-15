@@ -24,6 +24,10 @@ import com.rupesh.rag.ingestion.entity.DocumentVersionRecord;
 import com.rupesh.rag.ingestion.repository.DocumentRecordRepository;
 import com.rupesh.rag.ingestion.repository.DocumentVersionRecordRepository;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,7 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -65,6 +69,7 @@ class EnterpriseRagPipelineIntegrationTest {
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
         registry.add("enterprise.rag.qdrant.host", qdrant::getHost);
@@ -89,13 +94,13 @@ class EnterpriseRagPipelineIntegrationTest {
     @Autowired
     private VectorIndex vectorIndex;
 
-    @MockBean
+    @MockitoBean
     private ParserRouter parserRouter;
 
-    @MockBean
+    @MockitoBean
     private EmbeddingProviderRegistry embeddingProviderRegistry;
 
-    @MockBean
+    @MockitoBean
     private AnswerGenerator answerGenerator;
 
     @Test
@@ -128,11 +133,7 @@ class EnterpriseRagPipelineIntegrationTest {
         UUID firstVersionId = UUID.fromString(uploadResponse.get("versionId").asText());
         UUID firstJobId = UUID.fromString(uploadResponse.get("ingestionJobId").asText());
 
-        JsonNode firstJob = objectMapper.readTree(mockMvc.perform(get("/api/ingestion-jobs/{jobId}", firstJobId))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString());
+        JsonNode firstJob = awaitJob(firstJobId);
         assertThat(firstJob.get("status").asText()).isEqualTo("COMPLETED");
         assertThat(firstJob.get("progressPercent").asInt()).isEqualTo(100);
 
@@ -161,6 +162,8 @@ class EnterpriseRagPipelineIntegrationTest {
         assertThat(firstQuery.get("activeVersionId").asText()).isEqualTo(firstVersionId.toString());
         assertThat(firstQuery.get("citations")).isNotEmpty();
 
+        assertForcedRowLevelSecurity(documentId);
+
         JsonNode reindexResponse = objectMapper.readTree(mockMvc.perform(post("/api/documents/{documentId}/reindex", documentId))
                 .andExpect(status().isAccepted())
                 .andReturn()
@@ -170,11 +173,7 @@ class EnterpriseRagPipelineIntegrationTest {
         UUID secondVersionId = UUID.fromString(reindexResponse.get("versionId").asText());
         UUID secondJobId = UUID.fromString(reindexResponse.get("ingestionJobId").asText());
 
-        JsonNode secondJob = objectMapper.readTree(mockMvc.perform(get("/api/ingestion-jobs/{jobId}", secondJobId))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString());
+        JsonNode secondJob = awaitJob(secondJobId);
         assertThat(secondJob.get("status").asText()).isEqualTo("COMPLETED");
 
         DocumentRecord documentAfterReindex = documentRepository.findById(documentId).orElseThrow();
@@ -196,6 +195,68 @@ class EnterpriseRagPipelineIntegrationTest {
                 .getContentAsString());
         assertThat(secondQuery.get("activeVersionId").asText()).isEqualTo(secondVersionId.toString());
         assertThat(secondQuery.get("activeIndexVersion").asText()).isEqualTo(version2.getIndexAlias());
+    }
+
+    private JsonNode awaitJob(UUID jobId) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        JsonNode job;
+        do {
+            job = objectMapper.readTree(mockMvc.perform(get("/api/ingestion-jobs/{jobId}", jobId))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString());
+            String jobStatus = job.get("status").asText();
+            if (!List.of("QUEUED", "RUNNING", "RETRYING").contains(jobStatus)) {
+                return job;
+            }
+            Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("Ingestion job did not complete within 30 seconds: " + job);
+    }
+
+    private static void assertForcedRowLevelSecurity(UUID documentId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_rls_test') THEN
+                            CREATE ROLE rag_rls_test NOLOGIN NOBYPASSRLS;
+                        END IF;
+                    END
+                    $$;
+                    GRANT USAGE ON SCHEMA public TO rag_rls_test;
+                    GRANT SELECT ON documents TO rag_rls_test;
+                    SET ROLE rag_rls_test
+                    """)) {
+                statement.execute();
+            }
+            setSessionSetting(connection, "app.rls_bypass", "off");
+            setSessionSetting(connection, "app.tenant_id", "tenant-b");
+            assertThat(documentCount(connection, documentId)).isZero();
+
+            setSessionSetting(connection, "app.tenant_id", "default-tenant");
+            assertThat(documentCount(connection, documentId)).isOne();
+        }
+    }
+
+    private static void setSessionSetting(Connection connection, String setting, String value) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT set_config(?, ?, false)")) {
+            statement.setString(1, setting);
+            statement.setString(2, value);
+            statement.execute();
+        }
+    }
+
+    private static int documentCount(Connection connection, UUID documentId) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT count(*) FROM documents WHERE id = ?")) {
+            statement.setObject(1, documentId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                resultSet.next();
+                return resultSet.getInt(1);
+            }
+        }
     }
 
     private static ParsedDocument parsedDocument(String fileName, String content) {
