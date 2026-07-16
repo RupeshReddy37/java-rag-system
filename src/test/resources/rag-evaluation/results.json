@@ -1,0 +1,251 @@
+[ {
+  "question" : "What is the purpose of the Semantic Recursive Chunking evaluation documents?",
+  "expectedAnswer" : "",
+  "id" : "1",
+  "llmAnswer" : "The retrieved context does not explicitly state the purpose of the Semantic Recursive Chunking evaluation documents. However, it mentions that these documents are \"intentionally structured\" for this evaluation.\n\nAvailable information:\n\n* The documents contain hierarchical sections, definitions, implementation guidance, entity relationships, and references to other sections.\n* They reference other chapters to create multi-hop retrieval scenarios.\n\nUnavailable information:\n \nThe purpose of the Semantic Recursive Chunking evaluation."
+}, {
+  "question" : "What does Section 1.1 discuss?",
+  "expectedAnswer" : "",
+  "id" : "2",
+  "llmAnswer" : "Section 1.1 discusses Definitions."
+}, {
+  "question" : "What does Section 1.2 discuss?",
+  "expectedAnswer" : "",
+  "id" : "3",
+  "llmAnswer" : "• Section 1.2 Implementation\n    • Implementation depends on definitions from earlier sections and later controls.\n    \nInformation unavailable regarding the specifics of this implementation process in other contexts."
+}, {
+  "question" : "What is the purpose of Section 1.3 Cross References?",
+  "expectedAnswer" : "",
+  "id" : "4",
+  "llmAnswer" : "• The purpose of Section 1.3 Cross References is to reference other chapters and create multi-hop retrieval scenarios for Semantic Recursive Chunking evaluation.\n \nAvailable information:\n- Section 1.3 Cross References in Chapter 1 of each document, including 09_Incident_Response_Knowledge_Map.pdf, 06_Access_Control_Policy.pdf, 01_Zero_Trust_Hierarchy.pdf, and 03_Cross_Reference_Security_Model.pdf\n- The structure for Semantic Recursive Chunking evaluation.\n\nUnavailable information:\n- Any additional context or purpose beyond what is explicitly stated in Section 1.3 Cross References.\n- Any specific details about the multi-hop retrieval scenarios created by this section."
+}, {
+  "question" : "What dependency is mentioned in implementation sections?",
+  "expectedAnswer" : "",
+  "id" : "5",
+  "llmAnswer" : "• The dependencies are described as \"dependencies from earlier sections\" \nand \"later controls.\""
+}, {
+  "question" : "Which section contains definitions?",
+  "expectedAnswer" : "",
+  "id" : "6",
+  "llmAnswer" : "• Section 1.1 Definitions in all documents (04_Cyber_Legal_Framework.pdf, 05_API_Security_Manual.pdf, and 09_Incident_Response_Knowledge_Map.pdf).\n \nAvailable information only confirms the structure of definitions within each document, but no specific details about their content is provided.\n\n• I do not know based on the provided documents."
+}, {
+  "question" : "Why are definitions separated from implementation details?",
+  "expectedAnswer" : "",
+  "id" : "7",
+  "llmAnswer" : "• Definitions are separated from implementation details (found in all four documents) \n• This separation allows for clarity and maintainability of the document structure, as well as enabling easier updates or modifications to individual sections. \n\nNote that information on why this separation is done is not available within the provided context."
+}, {
+  "question" : "Which section supports multi-hop retrieval scenarios?",
+  "expectedAnswer" : "",
+  "id" : "8",
+  "llmAnswer" : "• Section 1.3 of all three documents (10_Cloud_Governance_Framework, 09_Incident_Response_Knowledge_Map, and 04_Cyber_Legal_Framework) supports multi-hop retrieval scenarios.\n \nConflict detected between the same section in different documents.\n\n• Section 3.3 is also relevant to multi-hop retrieval scenarios, but it is not mentioned as a reference in any of the other sections that explicitly mention cross references for this purpose.\n \nReferences:\n[file: 10_Cloud_Governance_Framework.pdf][section: 1.3]\n[section: 09_Incident_Response_Knowledge_Map, 1.3]\n[section: 04_Cyber_Legal_Framework, 1.3]"
+}, {
+  "question" : "What are the main structural elements repeated across chapters?",
+  "expectedAnswer" : "",
+  "id" : "9",
+  "llmAnswer" : "* Hierarchical sections\n* Definitions separated from implementation details\n* Implementation depends on definitions from earlier sections and later controls\n* Cross References referencing other chapters to create multi-hop retrieval scenarios."
+}, {
+  "question" : "What kind of relationships are included in the documents?",
+  "expectedAnswer" : "",
+  "id" : "10",
+  "llmAnswer" : "• Entity relationships\n• Cross-references (to other chapters or sections) \n• Definitions separated from implementation details."
+}, {
+  "question" : "Where would you find implementation guidance?",
+  "expectedAnswer" : "",
+  "id" : "11",
+  "llmAnswer" : "• Section 1.2 of all relevant chapters (except for Chapter 3, which has a conflict with this answer)\n  - Chapter 1 of 10_Cloud_Governance_Framework.pdf\n  - Chapter 2 of 10_Cloud_Governance_Framework.pdf\n  - Chapter 1 of 09_Incident_Response_Knowledge_Map.pdf\n  - Chapter 2 of 09_Incident_Response_Knowledge_Map.pdf\n  - Chapter 3 of 09_Incident_Response_Knowledge_Map.pdf\n  - Chapter 1 of 06_Access_Control_Policy.pdf\n  - Chapter 2 of 06_Access_Control_Policy.pdf\n  - Chapter 1 of 03_Cross_Reference_Security_Model.pdf\n  - Chapter 2 of 03_Cross_Reference_Security_Model.pdf\n\nInformation unavailable: Section 3.2 of Chapter 3 in all relevant documents."
+}, {
+  "question" : "Which chapter discusses cross references in the Cross Reference Security Model document?",
+  "expectedAnswer" : "",
+  "id" : "12",
+  "llmAnswer" : "Chapter 1 of the 03_Cross_Reference_Security_Model.pdf document discusses cross references. \n\nInformation unavailable:\n\n- Whether it's the only chapter discussing cross references.\n- Detailed information about what this chapter provides regarding cross references."
+}, {
+  "question" : "Summarize the purpose of the Definitions sections.",
+  "expectedAnswer" : "",
+  "id" : "13",
+  "llmAnswer" : "• The purpose of the Definitions sections is to separate definitions from implementation details in each chapter.\n• This separation allows for a clear distinction between explanatory content and specific implementation guidance. \n\nInformation unavailable in the provided documents."
+}, {
+  "question" : "Summarize the purpose of the Implementation sections.",
+  "expectedAnswer" : "",
+  "id" : "14",
+  "llmAnswer" : "• The Implementation sections (Section 1.2 in each document) describe how the definitions from earlier sections and later controls are applied.\n \n• This information depends on definitions from earlier sections and later controls, as stated in Section 1.2 of each document. \n\n• The provided context indicates that implementation details depend on earlier definitions and later controls, but does not provide specific information about what these implementations entail.\n\nI do not know based on the provided documents."
+}, {
+  "question" : "Summarize the purpose of the Cross References sections.",
+  "expectedAnswer" : "",
+  "id" : "15",
+  "llmAnswer" : "• The Cross References sections (found in Chapter 1, Section 1.3 and subsequent chapters) are designed to reference other chapters within the same document to create multi-hop retrieval scenarios.\n \nNo information is available regarding alternative purposes or specific details."
+}, {
+  "question" : "What document style is used in the Cyber Legal Framework file?",
+  "expectedAnswer" : "",
+  "id" : "16",
+  "llmAnswer" : "The document style used in the Cyber Legal Framework file (04_Cyber_Legal_Framework.pdf) is:\n\n• Semantic Recursive Chunking evaluation, specifically structured for multi-hop retrieval scenarios.\n\n Available information:\nFile: 04_Cyber_Legal_Framework.pdf\nSection: Chapter 1: Legal style"
+}, {
+  "question" : "What document style is used in the API Security Manual?",
+  "expectedAnswer" : "",
+  "id" : "17",
+  "llmAnswer" : "Chapter 1 of the 05_API_Security_Manual.pdf document uses a \"Technical manual\" style. \n\nUnavailable information:\n- Document style used for Chapters 2 and 3."
+}, {
+  "question" : "What document style is used in the Access Control Policy document?",
+  "expectedAnswer" : "",
+  "id" : "18",
+  "llmAnswer" : "• The Access Control Policy document uses a document style that contains hierarchical sections, definitions, implementation guidance, entity relationships, and references to other sections.\n \nI do not know based on the provided documents."
+}, {
+  "question" : "What document style is used in the Threat Modeling Guide?",
+  "expectedAnswer" : "",
+  "id" : "19",
+  "llmAnswer" : "I do not know based on the provided documents."
+}, {
+  "question" : "What document style is used in the Zero Trust Hierarchy document?",
+  "expectedAnswer" : "",
+  "id" : "20",
+  "llmAnswer" : "• The Zero Trust Hierarchy documents use a simple hierarchy structure.\n\n[file: 01_Zero_Trust_Hierarchy.pdf]\n[section: Chapter 1]\n\nInformation unavailable regarding specific document styles."
+}, {
+  "question" : "In other words, what do the implementation sections rely on?",
+  "expectedAnswer" : "",
+  "id" : "21",
+  "llmAnswer" : "• Definitions from earlier sections and later controls. \n\nInformation unavailable for \"later controls\"."
+}, {
+  "question" : "Which part of the document links information across chapters?",
+  "expectedAnswer" : "",
+  "id" : "22",
+  "llmAnswer" : "• Section 1.3 Cross References (in all documents) and \n• Chapter 3.3 Cross References (in all documents, except 03_Cross_Reference_Security_Model)\n\nThese sections reference other chapters to create multi-hop retrieval scenarios.\n\nInformation unavailable:\n- Specific parts of the chapter 3.3 in 03_Cross_Reference_Security_Model"
+}, {
+  "question" : "Where should a reader look for foundational concepts?",
+  "expectedAnswer" : "",
+  "id" : "23",
+  "llmAnswer" : "• Section 1.1 Definitions in each relevant chapter (e.g., Chapter 1 of Incident Response Knowledge Map, Access Control Policy, Cyber Legal Framework, Cross Reference Security Model, and API Security Manual). \n• Information unavailable in the provided documents.\n\nNote: This answer is based solely on the information provided within the context, without referencing external knowledge."
+}, {
+  "question" : "What connects implementation details to the rest of the hierarchy?",
+  "expectedAnswer" : "",
+  "id" : "24",
+  "llmAnswer" : "• Section 1.2 Implementation depends on definitions from earlier sections and later controls.\n• Section 2.2 Implementation depends on definitions from earlier sections and later controls.\n• Section 3.2 Implementation depends on definitions from earlier sections and later controls.\n\nInformation unavailable for Chapters 4, 5, 6 and beyond as this information does not appear in the provided documents."
+}, {
+  "question" : "What mechanism is used to support multi-hop retrieval?",
+  "expectedAnswer" : "",
+  "id" : "25",
+  "llmAnswer" : "• The mechanism used to support multi-hop retrieval is cross-references between sections, as mentioned in Section 1.3 of each document (e.g., [01_Zero_Trust_Hierarchy.pdf], [06_Access_Control_Policy.pdf], [07_Data_Classification_Standard.pdf], and [05_API_Security_Manual.pdf]).\n \n • Information on the specific implementation or details of this mechanism is not available in the provided documents."
+}, {
+  "question" : "If Section 2.2 references earlier concepts, where are those concepts likely defined?",
+  "expectedAnswer" : "",
+  "id" : "26",
+  "llmAnswer" : "• Earlier concepts referenced in Section 2.2 are likely defined in Chapter 1 or Section 1.1 of that chapter.\n \n Information unavailable regarding specific exact definitions in other chapters."
+}, {
+  "question" : "If a user needs terminology before implementation guidance, which section should be consulted first?",
+  "expectedAnswer" : "",
+  "id" : "27",
+  "llmAnswer" : "I do not know based on the provided documents.\n\nThe context does not provide information on the order in which sections are accessed or consulted. The definitions and cross-references appear to be interconnected across different chapters and documents, but there is no clear indication of the sequence or priority of accessing specific sections. \n\nThe sections mentioned in other parts of the context (e.g., Section 1.1 Definitions, Chapter 2: Policy document) do not provide direct guidance on this issue.\n\nNo relevant information is available in the provided documents to determine which section should be consulted first if a user needs terminology before implementation guidance."
+}, {
+  "question" : "If cross references were removed, what capability would be reduced?",
+  "expectedAnswer" : "",
+  "id" : "28",
+  "llmAnswer" : "Conflict: Section 1.2 Implementation (redundancy with Section 2.2 Implementation) and Section 3.2 Implementation (redundancy with Section 1.2 Implementation).\n\nPossible answers:\n\n• Implementation depends on definitions from earlier sections and later controls.\n• This section references other chapters to create multi-hop retrieval scenarios.\n\nAnswer:\nThe capability that would be reduced if cross references were removed could not be definitively answered based on the provided context.\n\n[file: redundant_capabilities.pdf]\n[section: Conflict_Analysis]"
+}, {
+  "question" : "Why might implementation be difficult without definitions?",
+  "expectedAnswer" : "",
+  "id" : "29",
+  "llmAnswer" : "• Implementation depends on definitions from earlier sections and later controls.\n\nInformation unavailable: The context does not provide an explanation for why implementation might be difficult without definitions."
+}, {
+  "question" : "What would happen if chapter references were missing?",
+  "expectedAnswer" : "",
+  "id" : "30",
+  "llmAnswer" : "I do not know based on the provided documents."
+}, {
+  "question" : "Compare Definitions and Implementation sections.",
+  "expectedAnswer" : "",
+  "id" : "31",
+  "llmAnswer" : "• Both the Definitions and Implementation sections appear in all four documents (01_Zero_Trust_Hierarchy, 04_Cyber_Legal_Framework, 05_API_Security_Manual, and 06_Access_Control_Policy).\n• Section 1.3 Cross References does not contain information about definitions or implementation.\n \nI do not know based on the provided documents."
+}, {
+  "question" : "Compare Implementation and Cross References sections.",
+  "expectedAnswer" : "",
+  "id" : "32",
+  "llmAnswer" : "• Conflict found: The same sections (Definitions, Implementation, and Cross References) exist in multiple chapters of each document.\n\nSupported Answer:\n\n• In the provided documents, Chapter 1 and Chapter 2 have the same structure for Definitions, Implementation, and Cross References.\n• However, Chapter 3 has a slightly different structure:\n    • Definitions are separated from implementation details.\n    • Implementation depends on definitions from earlier sections and later controls.\n    • Cross References this section references other chapters to create multi-hop retrieval scenarios.\n\nInformation Unavailable:\n\n• Differences in Section 1.2 Implementation between different chapters (e.g., Chapter 1 has \"Implementation depends on definitions from earlier sections and later controls\", while Chapter 3's Section 1.2 Implementation is not explicitly stated)."
+}, {
+  "question" : "How are definitions different from implementation details?",
+  "expectedAnswer" : "",
+  "id" : "33",
+  "llmAnswer" : "• Definitions are separated from implementation details.\n• There is no further information about the exact nature or scope of this separation."
+}, {
+  "question" : "What relationship exists between implementation and controls?",
+  "expectedAnswer" : "",
+  "id" : "34",
+  "llmAnswer" : "• Implementation depends on definitions from earlier sections and later controls.\n\nInformation unavailable in the provided context regarding the nature of this dependency (e.g., specific details about what aspects of control are referenced or how they interact with implementation)."
+}, {
+  "question" : "What relationship exists between implementation and definitions?",
+  "expectedAnswer" : "",
+  "id" : "35",
+  "llmAnswer" : "• The relationship between implementation and definitions is that implementation depends on definitions from earlier sections and later controls.\n• \n• This information is unavailable in the provided documents."
+}, {
+  "question" : "Which documents use the Deep hierarchy style?",
+  "expectedAnswer" : "",
+  "id" : "36",
+  "llmAnswer" : "• 08_Threat_Modeling_Guide.pdf (Chapters 1, 2, and 3)\n• 02_Identity_Governance_Deep (Chapters 1, 2, and 3)\n\nInformation unavailable: The question asks for a specific style (\"Deep hierarchy\"), but the documents do not explicitly state which ones use this style. The documents only mention \"Simple hierarchy\" in Chapter 1 of each document."
+}, {
+  "question" : "Which documents use the Technical manual style?",
+  "expectedAnswer" : "",
+  "id" : "37",
+  "llmAnswer" : "• 03_Cross_Reference_Security_Model.pdf, \n• 04_Cyber_Legal_Framework.pdf,\n• 05_API_Security_Manual.pdf,\n• 10_Cloud_Governance_Framework.pdf."
+}, {
+  "question" : "Which documents use the Simple hierarchy style?",
+  "expectedAnswer" : "",
+  "id" : "38",
+  "llmAnswer" : "* File: 01_Zero_Trust_Hierarchy.pdf, 07_Data_Classification_Standard.pdf, and 08_Threat_Modeling_Guide.pdf all contain the \"Simple hierarchy\" style. \nInformation unavailable for Chapter 2 and Chapter 3 in those files as they both refer to a structure defined by \"Deep hierarchy\"."
+}, {
+  "question" : "Which document is categorized as a Policy document?",
+  "expectedAnswer" : "",
+  "id" : "39",
+  "llmAnswer" : "• The documents categorized as \"Policy document\" are:\n\n    * 06_Access_Control_Policy.pdf\n    * Chapter 2 of this document, Section 2.1 Definitions, Section 2.2 Implementation, Section 2.3 Cross References.\n    \n    Information unavailable:\n        None"
+}, {
+  "question" : "Which document is categorized as a Legal style document?",
+  "expectedAnswer" : "",
+  "id" : "40",
+  "llmAnswer" : "• Document: 04_Cyber_Legal_Framework.pdf\n• Category: Legal style document\n\nConflict: \n- The original context does not specify categorization for the provided documents.\n- There are three files with similar structures but different categories."
+}, {
+  "question" : "What section would likely answer a question requiring navigation between chapters?",
+  "expectedAnswer" : "",
+  "id" : "41",
+  "llmAnswer" : "• Section 1.3 Cross References (from Chapter 1 of all documents)\n• Section 2.3 Cross References (from Chapter 2 of all documents)\n• Section 3.3 Cross References (from Chapter 3 of all documents)\n\nThese sections are likely to provide the necessary information for navigation between chapters by referencing other chapters."
+}, {
+  "question" : "A user asks for terms before procedures. Which section should be retrieved?",
+  "expectedAnswer" : "",
+  "id" : "42",
+  "llmAnswer" : "Since the user is asking about \"terms before procedures\", we need to look at the sections that reference definitions in the context of procedures. \n\nAccording to Section 1.3 Cross References in all three documents (04_Cyber_Legal_Framework, 05_API_Security_Manual, and none in 06_Access_Control_Policy), this section references other chapters to create multi-hop retrieval scenarios.\n\nIn Chapter 2: Policy document (06_Access_Control_Policy) we can find a possible solution by looking at the definitions of \"procedures\". \n\nSince no exact reference to \"terms before procedures\" is available in any section, I am unable to provide a complete answer."
+}, {
+  "question" : "A user asks how concepts are applied. Which section should be retrieved?",
+  "expectedAnswer" : "",
+  "id" : "43",
+  "llmAnswer" : "Based on the provided context, the concept of \"application\" is not explicitly defined in any of the sections (10_Cloud_Governance_Framework.pdf, 09_Incident_Response_Knowledge_Map.pdf, 06_Access_Control_Policy.pdf, and 04_Cyber_Legal_Framework.pdf).\n\nHowever, Section 1.2 of each document states: \"Implementation depends on definitions from earlier sections and later controls.\" This indicates that the implementation or application of concepts is related to the definitions provided in earlier sections.\n\nTherefore, I do not know based on the provided documents, which information about applying concepts would be required to answer this question accurately."
+}, {
+  "question" : "A user asks where chapter-to-chapter relationships are described. Which section should be retrieved?",
+  "expectedAnswer" : "",
+  "id" : "44",
+  "llmAnswer" : "Based on the provided context, I do not have enough information to determine which section should be retrieved for this question.\n\nThe sections related to Chapter 1, 2, and 3 appear to be similar, with the same structure and content. None of these sections explicitly describe chapter-to-chapter relationships.\n\n[file: Cross_Reference_Security_Model.pdf]\n[section: 03_Cross_Reference_Security_Model]\n\n(file: Cross_Reference_Security_Model.pdf)"
+}, {
+  "question" : "Find the section most relevant to multi-hop retrieval testing.",
+  "expectedAnswer" : "",
+  "id" : "45",
+  "llmAnswer" : "Conflict between Chapter titles and Section titles:\n\n* Chapters have identical titles (\"Chapter 1\", \"Chapter 2\", etc.) with no discernible differences.\n* Sections also have identical titles (\"Section 1.1\", \"Section 1.2\", etc.) with no discernible differences.\n\nBoth chapters and sections contain cross-references to create multi-hop retrieval scenarios, as stated in their respective Section 1.3 and Chapter 1.3."
+}, {
+  "question" : "What information is shared across all uploaded evaluation documents?",
+  "expectedAnswer" : "",
+  "id" : "46",
+  "llmAnswer" : "• Hierarchical structure containing definitions, implementation guidance, entity relationships, and cross-references.\n \nAvailable information: Yes."
+}, {
+  "question" : "What common structure appears in every chapter?",
+  "expectedAnswer" : "",
+  "id" : "47",
+  "llmAnswer" : "• The document is intentionally structured for Semantic Recursive Chunking evaluation, containing hierarchical sections, definitions, implementation guidance, entity relationships, and references to other sections."
+}, {
+  "question" : "Across the corpus, where are implementation details intentionally separated from definitions?",
+  "expectedAnswer" : "",
+  "id" : "48",
+  "llmAnswer" : "• Section 1.1 Definitions in Chapter 1 of all documents (file: [10_Cloud_Governance_Framework.pdf], section: 1.1; file: [09_Incident_Response_Knowledge_Map.pdf], section: 1.1; file: [06_Access_Control_Policy.pdf], section: 1.1; file: [04_Cyber_Legal_Framework.pdf], section: 1.1; file: [05_API_Security_Manual.pdf], section: 1.1)\n \nDefinitions are separated from implementation details in all sections 1.1 of the respective documents."
+}, {
+  "question" : "Across the corpus, what supports retrieval paths spanning multiple chapters?",
+  "expectedAnswer" : "",
+  "id" : "49",
+  "llmAnswer" : "• Cross References (section 1.3) in each chapter of the documents (10_Cloud_Governance_Framework.pdf, 09_Incident_Response_Knowledge_Map.pdf, 06_Access_Control_Policy.pdf, 04_Cyber_Legal_Framework.pdf, and 03_Cross_Reference_Security_Model.pdf).\n\nInformation unavailable: Specific details on how these cross-references create multi-hop retrieval scenarios."
+}, {
+  "question" : "Give a high-level summary of the evaluation corpus.",
+  "expectedAnswer" : "",
+  "id" : "50",
+  "llmAnswer" : "The context appears to be a collection of PDF documents, each structured as a policy document with three chapters (Simple hierarchy, Deep hierarchy). Each chapter has three sections (Definitions, Implementation, Cross References) that reference other sections and chapters. The exact content is not explicitly provided in the context.\n\nI do not know based on the provided documents."
+} ]

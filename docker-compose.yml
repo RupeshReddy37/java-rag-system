@@ -1,0 +1,89 @@
+version: '3.9'
+
+services:
+
+  ollama:
+    image: ollama/ollama:latest
+
+    ports:
+      - "11433:11434"
+    volumes:
+      - ollama_data:/ollama/data
+
+    restart: unless-stopped
+    # healthcheck:
+    #   test: ["CMD-SHELL", "wget -q --spider http://localhost:11434/health || exit 1"]
+    #   interval: 10s
+    #   timeout: 5s
+    #   retries: 5
+  postgres:
+    image: postgres:16
+
+    environment:
+      POSTGRES_DB: ragdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ragdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:latest
+
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+    restart: unless-stopped
+
+    # healthcheck:
+    #   test: ["CMD-SHELL", "wget -q --spider http://localhost:6333/health || exit 1"]
+    #   interval: 10s
+    #   timeout: 5s
+    #   retries: 5
+
+
+  app:
+    build: .
+
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragdb
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      OLLAMA_BASE_URL: http://ollama:11434
+    ports:
+      - "8080:8080"
+
+    volumes:
+      - ./uploads:/app/uploads
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_started
+
+    restart: unless-stopped
+
+volumes:
+   postgres_data:
+   qdrant_data:
+   ollama_data:

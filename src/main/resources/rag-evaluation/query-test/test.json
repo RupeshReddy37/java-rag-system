@@ -1,0 +1,38 @@
+[
+  {
+    "id": "rag-eval-1",
+    "question": "What is the purpose of the evaluation corpus?",
+    "expectedAnswer": "The evaluation corpus is designed to test hierarchical retrieval, grounded answering, and citation behavior for enterprise RAG workflows.",
+    "expectedChunkIds": [],
+    "expectedDocumentIds": [],
+    "expectedTerms": ["evaluation", "corpus", "retrieval", "citation"],
+    "tenantId": "default-tenant",
+    "documentId": "",
+    "accessTags": ["default-tenant"],
+    "topK": 5
+  },
+  {
+    "id": "rag-eval-2",
+    "question": "Which sections are commonly used to test multi-hop retrieval?",
+    "expectedAnswer": "Cross-reference style sections are commonly used to test multi-hop retrieval behavior.",
+    "expectedChunkIds": [],
+    "expectedDocumentIds": [],
+    "expectedTerms": ["cross", "reference", "multi", "hop", "retrieval"],
+    "tenantId": "default-tenant",
+    "documentId": "",
+    "accessTags": ["default-tenant"],
+    "topK": 5
+  },
+  {
+    "id": "rag-eval-3",
+    "question": "What should a good enterprise evaluation measure?",
+    "expectedAnswer": "A good enterprise evaluation should measure recall, MRR, nDCG, citation correctness, answer groundedness, and latency percentiles.",
+    "expectedChunkIds": [],
+    "expectedDocumentIds": [],
+    "expectedTerms": ["recall", "mrr", "ndcg", "citation", "groundedness", "latency"],
+    "tenantId": "default-tenant",
+    "documentId": "",
+    "accessTags": ["default-tenant"],
+    "topK": 5
+  }
+]

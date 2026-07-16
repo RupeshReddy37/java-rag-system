@@ -1,0 +1,252 @@
+[
+  {
+    "id": 1,
+    "question": "What is the purpose of the Semantic Recursive Chunking evaluation documents?",
+    "expectedAnswer": "The documents are intentionally structured for Semantic Recursive Chunking evaluation with hierarchical sections, definitions, implementation guidance, entity relationships, and cross references."
+  },
+  {
+    "id": 2,
+    "question": "What does Section 1.1 discuss?",
+    "expectedAnswer": "Definitions are separated from implementation details."
+  },
+  {
+    "id": 3,
+    "question": "What does Section 1.2 discuss?",
+    "expectedAnswer": "Implementation depends on definitions from earlier sections and later controls."
+  },
+  {
+    "id": 4,
+    "question": "What is the purpose of Section 1.3 Cross References?",
+    "expectedAnswer": "It references other chapters to create multi-hop retrieval scenarios."
+  },
+  {
+    "id": 5,
+    "question": "What dependency is mentioned in implementation sections?",
+    "expectedAnswer": "Implementation depends on definitions from earlier sections and later controls."
+  },
+  {
+    "id": 6,
+    "question": "Which section contains definitions?",
+    "expectedAnswer": "The Definitions sections such as Section 1.1, 2.1 and 3.1."
+  },
+  {
+    "id": 7,
+    "question": "Why are definitions separated from implementation details?",
+    "expectedAnswer": "The document explicitly separates definitions from implementation details to create hierarchical structure."
+  },
+  {
+    "id": 8,
+    "question": "Which section supports multi-hop retrieval scenarios?",
+    "expectedAnswer": "The Cross References sections."
+  },
+  {
+    "id": 9,
+    "question": "What are the main structural elements repeated across chapters?",
+    "expectedAnswer": "Definitions, Implementation, and Cross References."
+  },
+  {
+    "id": 10,
+    "question": "What kind of relationships are included in the documents?",
+    "expectedAnswer": "Entity relationships."
+  },
+  {
+    "id": 11,
+    "question": "Where would you find implementation guidance?",
+    "expectedAnswer": "Within the implementation sections of each chapter."
+  },
+  {
+    "id": 12,
+    "question": "Which chapter discusses cross references in the Cross Reference Security Model document?",
+    "expectedAnswer": "All chapters contain cross reference sections."
+  },
+  {
+    "id": 13,
+    "question": "Summarize the purpose of the Definitions sections.",
+    "expectedAnswer": "They provide definitions and keep them separate from implementation details."
+  },
+  {
+    "id": 14,
+    "question": "Summarize the purpose of the Implementation sections.",
+    "expectedAnswer": "They explain implementation and indicate dependence on earlier definitions and later controls."
+  },
+  {
+    "id": 15,
+    "question": "Summarize the purpose of the Cross References sections.",
+    "expectedAnswer": "They create multi-hop retrieval scenarios by referencing other chapters."
+  },
+  {
+    "id": 16,
+    "question": "What document style is used in the Cyber Legal Framework file?",
+    "expectedAnswer": "Legal style."
+  },
+  {
+    "id": 17,
+    "question": "What document style is used in the API Security Manual?",
+    "expectedAnswer": "Technical manual."
+  },
+  {
+    "id": 18,
+    "question": "What document style is used in the Access Control Policy document?",
+    "expectedAnswer": "Policy document."
+  },
+  {
+    "id": 19,
+    "question": "What document style is used in the Threat Modeling Guide?",
+    "expectedAnswer": "Deep hierarchy."
+  },
+  {
+    "id": 20,
+    "question": "What document style is used in the Zero Trust Hierarchy document?",
+    "expectedAnswer": "Simple hierarchy."
+  },
+  {
+    "id": 21,
+    "question": "In other words, what do the implementation sections rely on?",
+    "expectedAnswer": "They rely on previously defined concepts and later controls."
+  },
+  {
+    "id": 22,
+    "question": "Which part of the document links information across chapters?",
+    "expectedAnswer": "The Cross References sections."
+  },
+  {
+    "id": 23,
+    "question": "Where should a reader look for foundational concepts?",
+    "expectedAnswer": "The Definitions sections."
+  },
+  {
+    "id": 24,
+    "question": "What connects implementation details to the rest of the hierarchy?",
+    "expectedAnswer": "Definitions from earlier sections and later controls."
+  },
+  {
+    "id": 25,
+    "question": "What mechanism is used to support multi-hop retrieval?",
+    "expectedAnswer": "Cross references between chapters."
+  },
+  {
+    "id": 26,
+    "question": "If Section 2.2 references earlier concepts, where are those concepts likely defined?",
+    "expectedAnswer": "In earlier definitions sections such as Section 2.1 or previous chapters."
+  },
+  {
+    "id": 27,
+    "question": "If a user needs terminology before implementation guidance, which section should be consulted first?",
+    "expectedAnswer": "Definitions."
+  },
+  {
+    "id": 28,
+    "question": "If cross references were removed, what capability would be reduced?",
+    "expectedAnswer": "Multi-hop retrieval scenarios."
+  },
+  {
+    "id": 29,
+    "question": "Why might implementation be difficult without definitions?",
+    "expectedAnswer": "Implementation depends on definitions from earlier sections."
+  },
+  {
+    "id": 30,
+    "question": "What would happen if chapter references were missing?",
+    "expectedAnswer": "Cross-chapter retrieval and multi-hop scenarios would be reduced."
+  },
+  {
+    "id": 31,
+    "question": "Compare Definitions and Implementation sections.",
+    "expectedAnswer": "Definitions explain concepts, while Implementation explains how those concepts are applied."
+  },
+  {
+    "id": 32,
+    "question": "Compare Implementation and Cross References sections.",
+    "expectedAnswer": "Implementation provides guidance while Cross References connect information across chapters."
+  },
+  {
+    "id": 33,
+    "question": "How are definitions different from implementation details?",
+    "expectedAnswer": "Definitions are intentionally separated from implementation details."
+  },
+  {
+    "id": 34,
+    "question": "What relationship exists between implementation and controls?",
+    "expectedAnswer": "Implementation depends on later controls."
+  },
+  {
+    "id": 35,
+    "question": "What relationship exists between implementation and definitions?",
+    "expectedAnswer": "Implementation depends on definitions from earlier sections."
+  },
+  {
+    "id": 36,
+    "question": "Which documents use the Deep hierarchy style?",
+    "expectedAnswer": "Identity Governance Deep and Threat Modeling Guide."
+  },
+  {
+    "id": 37,
+    "question": "Which documents use the Technical manual style?",
+    "expectedAnswer": "API Security Manual and Cloud Governance Framework."
+  },
+  {
+    "id": 38,
+    "question": "Which documents use the Simple hierarchy style?",
+    "expectedAnswer": "Zero Trust Hierarchy and Data Classification Standard."
+  },
+  {
+    "id": 39,
+    "question": "Which document is categorized as a Policy document?",
+    "expectedAnswer": "Access Control Policy."
+  },
+  {
+    "id": 40,
+    "question": "Which document is categorized as a Legal style document?",
+    "expectedAnswer": "Cyber Legal Framework."
+  },
+  {
+    "id": 41,
+    "question": "What section would likely answer a question requiring navigation between chapters?",
+    "expectedAnswer": "Cross References."
+  },
+  {
+    "id": 42,
+    "question": "A user asks for terms before procedures. Which section should be retrieved?",
+    "expectedAnswer": "Definitions."
+  },
+  {
+    "id": 43,
+    "question": "A user asks how concepts are applied. Which section should be retrieved?",
+    "expectedAnswer": "Implementation."
+  },
+  {
+    "id": 44,
+    "question": "A user asks where chapter-to-chapter relationships are described. Which section should be retrieved?",
+    "expectedAnswer": "Cross References."
+  },
+  {
+    "id": 45,
+    "question": "Find the section most relevant to multi-hop retrieval testing.",
+    "expectedAnswer": "Cross References sections."
+  },
+  {
+    "id": 46,
+    "question": "What information is shared across all uploaded evaluation documents?",
+    "expectedAnswer": "All contain hierarchical sections, definitions, implementation guidance, entity relationships, and cross references."
+  },
+  {
+    "id": 47,
+    "question": "What common structure appears in every chapter?",
+    "expectedAnswer": "Definitions, Implementation, and Cross References subsections."
+  },
+  {
+    "id": 48,
+    "question": "Across the corpus, where are implementation details intentionally separated from definitions?",
+    "expectedAnswer": "Definitions sections are separated from implementation details."
+  },
+  {
+    "id": 49,
+    "question": "Across the corpus, what supports retrieval paths spanning multiple chapters?",
+    "expectedAnswer": "Cross References sections."
+  },
+  {
+    "id": 50,
+    "question": "Give a high-level summary of the evaluation corpus.",
+    "expectedAnswer": "A collection of documents designed for Semantic Recursive Chunking evaluation using hierarchical chapters, definitions, implementation guidance, entity relationships, and cross references for multi-hop retrieval testing."
+  }
+]

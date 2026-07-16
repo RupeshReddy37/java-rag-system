@@ -1,0 +1,20 @@
+{
+  "fileName" : "design.txt",
+  "mimeType" : "text/plain",
+  "languageCode" : "en",
+  "pageCount" : 1,
+  "ocrSuggested" : false,
+  "fullText" : "Enterprise RAG platform design.",
+  "sections" : [ {
+    "sectionTitle" : "Design",
+    "subsectionTitle" : null,
+    "sectionPath" : "design.txt > Design",
+    "pageNumber" : null,
+    "contentKind" : "PROSE",
+    "content" : "Enterprise RAG platform design.",
+    "metadata" : { }
+  } ],
+  "metadata" : {
+    "parserId" : "txt-parser-v1"
+  }
+}
